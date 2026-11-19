@@ -74,6 +74,8 @@ Delay definitions used throughout: arrival delay in minutes; *verspätet* = arri
 
 Decision: **B**, approved. It gives the strongest "value to the user" and the best visuals (whole-network map). The ~100 biggest stations get the detailed cross-tabulations; all other stations get marginal aggregates only, which keeps the bundle small. C stays as a stretch if time allows.
 
+*Refined 2026-11-19 (notebooks 02 and 03):* the all-station regime starts on 2025-11-03, so the window is 2025-11-03 to 2026-10-31 (178.4 M rows). Each stop gets a label class: copied plan times (a delay of 0 that was never measured), stale DB forecasts and Bus/SEV do not count as delay measurements, and rows without a train type are dropped. This needs the monthly change files as a second ETL input. Details and numbers are in the plan's Global Constraints and "Data facts (2026-11-05/06)".
+
 ## 6. App structure (tabs)
 
 1. **Überblick** – KPIs (Pünktlichkeit ≤ 5 min, Median/Mittel, Ausfallquote), Germany map of stations coloured by delay share, global filters (period, train type, long-distance vs. regional).
@@ -81,7 +83,7 @@ Decision: **B**, approved. It gives the strongest "value to the user" and the be
 3. **Bahnhöfe & Linien** – ranking table; station profile (hourly curve, train mix); line profile: delay vs. position in route (propagation), parallel-coordinates plot comparing lines on several indicators.
 4. **Zusammenhänge** – which factors relate to "verspätet": Cramér's V matrix between categorical factors and the delay flag, correlation ratio (eta squared) for delay minutes, Information Value / WoE bars per factor, mosaic plots (train type × delayed, weekday × delayed, hour band × delayed).
 5. **Cluster** – k-means / hierarchical clustering of stations by their 24-h delay profile, PCA projection, clusters shown on the map ("basic unsupervised learning").
-6. **Datenqualität** – missing hours per month, cancellation and replacement shares, `has_plan_record`, duplicates; honest limitations.
+6. **Datenqualität** – how labels arise and where they fail: the collector's 6-hour rhythm and its gaps, the share of reported vs. stale vs. copied labels per month and per day (worst days), missing hours per month, cancellation and replacement shares, `has_plan_record`, duplicates; honest limitations.
 7. **Vorhersage (klein)** – logistic regression (or small gradient boosting) for ≥ 6 min with features from tabs 2–4; coefficient/importance chart; "What-if" form (station, hour, weekday, train type, delay at previous stop). Built last; dropped if time is short.
 8. **Über** – data source, CC BY 4.0 attribution, method notes.
 
@@ -111,17 +113,19 @@ Tabs 1–4 and 6 are the must-haves; 5 is strongly recommended (explicit course 
 | M6 | Pitch | 7-min storyline, demo path, backup screenshots | 4 h |
 | M7 | Optional: Vorhersage tab, weather | only if M1–M6 are done | 7 h |
 
+Target set 2026-11-19: M1–M5 (about 90 % of the app) by early December 2026; M6 and the optional M7 in December/January; final deadline is the end of the exam period, 2027-02-12.
+
 ## 9. Decisions (approved 2026-11-04)
 
 Tobias approved the proposal with its stated defaults. Items marked *assumed* were not answered explicitly and can be revisited without changing the architecture.
 
 1. **Reframing**: EDA-first, prediction as a small optional tab (M7). Approved.
 2. **Data scope**: option B, 2025-11 to 2026-10, all stations, detailed cross-tabs for the ~100 largest. Approved.
-3. **Deadline and pitch date**: still unknown (*assumed*: several weeks away; M7 is the first cut if not).
+3. **Deadline and pitch date**: the professor allows until the end of the exam period (2027-01-18 to 2027-02-12); pitch date still unknown (stated 2026-11-19).
 4. **Extensions**: none by default; prediction tab only after M1–M6 (*assumed*).
 5. **Audience**: analyst-leaning tabs with a traveller entry point on the Überblick tab (*assumed*).
 6. **Team**: solo (*assumed*).
-7. **Written deliverable**: none beyond app and pitch (*assumed*; if one is required, add a 6–8 h milestone and cut M7).
+7. **Written deliverable**: none beyond app and pitch, as far as Tobias knows (stated 2026-11-19; if one turns out to be required, add a 6–8 h milestone and cut M7).
 8. **Handover channel**: public GitHub repository; the grader clones and runs locally, or opens the GitHub Pages link. Approved by choosing GitHub Pages.
 9. **Hosting route**: Shinylive static build deployed to GitHub Pages by a GitHub Actions workflow (verified in §11). Consequence accepted: pandas + DuckDB data layer, package versions pinned to the Pyodide set (§7). Server-side hosting (Azure Container Apps, Posit Connect Cloud) is not pursued.
 

@@ -4,23 +4,38 @@
 
 **Goal:** A Shiny-for-Python app (German UI) that explores one year of Deutsche Bahn stop-level delay data with the DSKIM1010 toolkit (distributions, Cramér's V, η², IV/WoE, mosaic plots, parallel coordinates, k-means/PCA), runs locally from a small committed data bundle and as a Shinylive export on GitHub Pages.
 
-**Architecture:** Stage A (`etl/`) turns 12 raw monthly parquet files (2025-11 to 2026-10, ~180 M stops) into per-month interim files and then into a bundle of additive aggregate tables plus a 600 k-row stop sample in `data/processed/` (< 50 MB, committed). Stage B (`app/`) is one Shiny Express code base: `loader.py` reads the bundle from disk locally or via `pyfetch` in the browser; `stats.py`, `charts.py`, `cluster.py` hold the analysis and plotting; `app.py` holds only UI and render functions. Ratios are never stored, only counts and sums, so every tab can re-aggregate under the global month/category filters.
+**Architecture:** Stage A (`etl/`) turns 12 raw monthly parquet files plus their 12 change files (window 2025-11-03 to 2026-10-31, 178.4 M stops) into per-month interim files with a label class per stop and then into a bundle of additive aggregate tables plus a 600 k-row stop sample in `data/processed/` (< 50 MB, committed). Stage B (`app/`) is one Shiny Express code base: `loader.py` reads the bundle from disk locally or via `pyfetch` in the browser; `stats.py`, `charts.py`, `cluster.py` hold the analysis and plotting; `app.py` holds only UI and render functions. Ratios are never stored, only counts and sums, so every tab can re-aggregate under the global month/category filters.
 
 **Tech Stack:** Python 3.12 (floor 3.11), uv, Shiny for Python 1.9 (Express), shinywidgets 0.8, plotly 5.23, pandas 2.2.3, DuckDB 1.1.2, pyarrow 18.1.0, scikit-learn 1.6.1 (scipy via sklearn); dev only: huggingface-hub, holidays, shinylive 0.8.13, pytest, httpx. GitHub Actions + GitHub Pages for the hosted build.
 
 **Spec:** `docs/superpowers/specs/2026-11-04-zugverspaetung-eda-app-design.md` (v1.0, approved 2026-11-04). Facts verified on the real October 2026 file on 2026-11-04 are recorded in "Data facts" below; where they refine the spec, this plan wins.
+
+**Revision 2 (2026-11-19).** Updated after notebooks 02 (full coverage) and 03 (label quality), which came after the first version:
+1. The window starts on 2025-11-03, and every row is taken only from the file of its planned month.
+2. Every stop gets a label class from notebook 03. This needs the monthly *change* files as a second ETL input. Plan copies, stale DB forecasts and Bus/SEV no longer count as delay measurements; rows without a train type leave the data.
+3. Rides are keyed per day (`ride_key`). The previous-stop delay needs a position step of exactly 1 and a reported departure. Additional stops (position ≥ 100) stay out of route profiles.
+4. Two new bundle tables (`dq_daily`, `collector_runs`) and new `data_quality` columns feed a richer Datenqualität tab.
+5. The test fixture moved to January 2026 and covers every label class.
+6. Commands are for Linux; the project lives at `/media/win/Projects/CSTAT`.
+
+Already done before Task 1: raw and change files for 2025-11..2026-10 and `db-stations-full.ndjson` are in `data/raw/`; the branch is `main`. Precondition: a baseline commit holding spec, plan and notebooks 01–03 (staged on 2026-11-19, waiting for 1Password signing). If `git log` is empty, stop and ask Tobias. Where the 2026-11-04 "Data facts" block disagrees with "Data facts (2026-11-05/06)", the newer block wins.
 
 ## Global Constraints
 
 - Runtime dependencies of the app are exactly: shiny>=1.9,<2, shinywidgets>=0.8,<0.9, plotly==5.23.0, pandas==2.2.3, duckdb==1.1.2, pyarrow==18.1.0, scikit-learn==1.6.1 (pinned to Shinylive 0.10.16 / Pyodide 0.27.7). Nothing else is imported under `app/`. **No polars anywhere.**
 - `requires-python = ">=3.11"`, `.python-version` = 3.12. After any dependency change: `uv lock && uv export --format requirements-txt --no-hashes --no-dev -o requirements.txt`.
 - Every file in `data/processed/` < 25 MiB, bundle total < 50 MB, plain git files (no LFS). `data/raw/` and `data/interim/` are gitignored.
-- Delay definitions: `arr_delay` = minutes from `arrival_planned_time` to `arrival_change_time`, NULL when either is missing or the stop is cancelled; `delayed` = `arr_delay >= 6` (NULL when `arr_delay` is NULL); `canceled` = `arrival_is_canceled OR departure_is_canceled`. Cancelled and origin stops count in `n_stops`, never as delay 0. The raw `delay_in_min` is the **departure** delay and is not used as the delay metric.
+- Window and deduplication: with `plan_ts = coalesce(arrival_planned_time, departure_planned_time, time)`, a row belongs to month `m` only if it comes from `data-m.parquet` **and** `strftime(plan_ts, '%Y-%m') = m` (boundary days appear in two files). Rows with `plan_ts < 2025-11-03` are dropped (1–2 November still belong to the 100-station regime). Window: 2025-11-03 to 2026-10-31, 178,426,050 rows.
+- Ride key: `ride_key = train_line_ride_id || '-' || split_part(id, '-', -2)` (id = `<ride_id>-<YYMMDDHHMM start>-<pos>`). `train_line_ride_id` alone repeats every day. Every per-ride operation (lag, ride-level cancellation, route profile) partitions by `ride_key`.
+- Label class, a port of notebook 03 §3 (cells 9 and 10), first match wins: `R1` no train type · `T1` Bus/SEV · `T2` cancelled, whole ride · `T3` cancelled, part of ride · `T4` first stop (no `arrival_planned_time`) · `R2` plan copy (arrival label source C: the stop never appears in a change snapshot with change information, or the newest such snapshot has no arrival time) · `T5` stale DB forecast (newest snapshot taken before the arrival time it reports) · `R3` more than 60 min early · `T6` 11–60 min early · `T7` over 180 min late · `K` reported. Stored as the short code. `snapshot_timestamp` is UTC: convert with `timezone('Europe/Berlin', timezone('UTC', snapshot_timestamp))` before comparing it with the naive Berlin-local plan and change times.
+- Delay definitions: `arr_delay` = minutes from `arrival_planned_time` to `arrival_change_time`, set **only** for classes `K`, `T6`, `T7` and NULL for every other class (plan copy, stale forecast, more than 60 min early, Bus/SEV, cancelled, first stop). `dep_delay` = the same for departures, set only when the departure label source is "reported" and the stop is neither cancelled nor Bus/SEV. `delayed = arr_delay >= 6` (NULL when `arr_delay` is NULL); `canceled = arrival_is_canceled OR departure_is_canceled`. `prev_dep_delay` = `dep_delay` of the stop at `route_pos − 1` in the same `ride_key`, NULL when that stop is missing (position gap) or its `dep_delay` is NULL; additional stops (`route_pos >= 100`) neither get nor give a previous delay. The raw `delay_in_min` is the **departure** delay and is not used as the delay metric.
+- Which rows count: interim files keep every window row, but the `stops` view used by all aggregates drops `R1` (no train type, no planned time), which is only counted in `data_quality.n_untyped`. All other rows count in `n_stops`; only rows with `arr_delay` count in `n_valid`. So Bus/SEV stays a selectable category for stop and cancellation counts, with `n_valid = 0`, and its delay views show the placeholder. The sidebar's default category selection is the three rail categories.
+- Additional stops (`is_additional_stop`, numbered from 100) count as stops but never enter `agg_line_route`, `delay_gain` or any position-gap logic.
 - Keys: `eva` stays the raw 8-character string with leading zero (e.g. `08011160`) in every table; station names are labels, never keys. Train categories are exactly `Fernverkehr`, `Regionalverkehr`, `S-Bahn`, `Bus/SEV`; weekdays are ISO 1 (Mo) to 7 (So); months are strings `YYYY-MM`.
 - Charts: plotly figures returned by functions in `app/charts.py`, rendered with `shinywidgets.render_widget`; maps use `px.scatter_mapbox(..., mapbox_style="open-street-map")` (no token; `scatter_map` does not exist in plotly 5.23). One palette (`CATEGORY_COLORS`, `DELAY_SCALE`) for the whole app. Load the `dataviz` skill before writing `app/charts.py`.
 - Data path rules for the two run modes: local = `Path(__file__).resolve().parent.parent / "data" / "processed"`; browser (`sys.platform == "emscripten"`) = `pyodide.http.pyfetch(base + "/data/<table>.parquet")` with `base = href.split("/shinylive/")[0]` from `js.location.href`. Nothing large may live inside `app/` (everything there is bundled into `app.json`).
 - UI text German, code, comments, commit messages and docs English. Attribution in the Über tab and README: data "Deutsche Bahn" via piebro/deutsche-bahn-data (CC BY 4.0); station coordinates db-stations 5.0.2 (DB Station&Service data, CC BY 4.0).
-- Branch `main` (the Pages workflow triggers on it). Commit after every task, no attribution lines in commit messages. Tobias creates the public GitHub repository himself (Claude cannot create public surfaces).
+- Branch `main` (the Pages workflow triggers on it). Commit after every task, no attribution lines in commit messages. Commits are SSH-signed through 1Password: if signing fails, stop and ask Tobias to unlock 1Password; never disable signing. Tobias creates the public GitHub repository himself (Claude cannot create public surfaces).
 - Tests: pytest, synthetic fixtures only (no raw data in tests); `[tool.pytest.ini_options] pythonpath = [".", "app"]`.
 
 ## Data facts (verified 2026-11-04 on `data-2026-10.parquet`)
@@ -34,44 +49,77 @@
 - A line key without direction mixes outbound and return runs (mode station per position only 31 %); with the destination appended it is 81 %. Line key: `train_type || ' ' || coalesce(line_number, train_number) || ' -> ' || coalesce(final_destination_station, '?')`.
 - Nationwide German holidays in scope: 2025-12-25, 2025-12-26, 2026-01-01, 2026-04-03, 2026-04-06, 2026-05-01, 2026-05-14, 2026-05-25, 2026-10-03 (`holidays.country_holidays("DE", years=[2025, 2026])`, no subdivision). State holidays come from `subdiv=<code>` (codes BW, BY, BE, BB, HB, HH, HE, MV, NI, NW, RP, SL, SN, ST, SH, TH), e.g. Allerheiligen 2025-11-01 and Fronleichnam 2026-06-04 in Bayern. db-stations `federalState` values are exactly the 16 German state names (`Baden-Württemberg`, `Bayern`, …, `Thüringen`).
 
+## Data facts (verified 2026-11-05/06 in notebooks 02 and 03; these win over the block above)
+
+- Coverage: until 2025-11-02 only about 131 of the largest stations were collected; the first full all-station day is 2025-11-03 (5,297 stations). All 28 monthly files share the 23-column schema. A panel of 125 stations exists in all 28 months; it is a stretch goal for a two-winter comparison and not part of the bundle.
+- Window 2025-11-03..2026-10-31 after deduplication: 178,426,050 rows. Label classes (notebook 03 §7): K 150,406,788 · R1 1,415,946 · R2 1,578,506 · R3 2,052 · T1 4,616,440 · T2 3,209,251 · T3 3,704,601 · T4 12,129,122 · T5 1,323,318 · T6 30,918 · T7 9,108. The ETL must reproduce these numbers exactly (Task 5 Step 6).
+- How labels arise: per stop id the release keeps the newest change snapshot that carries change information. If that snapshot has no arrival time, the planned time is copied in and the delay reads 0. The collector runs about every 6 h on GitHub Actions, and DB's feed keeps a stop for about 6–7 h after its arrival, so a gap of more than 7 h between runs turns labels into stale forecasts or plan copies. Gaps over 7 h per month (notebook 03 cell 5): 1–3 until April 2026, then 10, 13, 36, 18, 36 and 52 from May to October. Reported share of rail arrival labels (cell 12): 99.07–99.56 % from November to June, 96.92–97.46 % from July to September, 91.87 % in October. 32 of 363 days have more than 5 % bad labels; the worst is 2026-08-28 with 33.9 %. Rebuilding the labels from the change files matches the release in 100 % of 156,987,287 arrival rows.
+- Change files: `data/raw/monthly_processed_data_change/data-YYYY-MM.parquet`, 6.6 GB for the window, 41 columns including `id`, `snapshot_timestamp` (UTC), arrival and departure `change_time`, `cancellation_time`, `planned_status`, `change_status`, `train_label_type` and `replaced_train_*`. The "carries change information" predicate is `PASSES` in notebook 03 cell 9; port it verbatim, together with `arg_max_null` for the newest snapshot.
+- Position gaps: with additional stops excluded, rides have gaps in about 0 % of Fernverkehr, 5 % of Regionalverkehr, 3 % of S-Bahn and 15–25 % of Bus/SEV rides, not linked to the outages. Rides with gaps are kept.
+- Runtime: notebook 03 needs 30–250 s per month, about 35 min for 12 months, on 16 cores with `memory_limit = '20GB'` and a spill directory.
+
 ## Bundle schema (single source of truth; `data/processed/<name>.parquet`, zstd)
 
 Measure columns, identical meaning everywhere: `n_stops` (all stops), `n_valid` (stops with `arr_delay` not NULL), `sum_delay` (sum of `arr_delay` over valid stops), `n_delayed` (`delayed` true), `n_canceled` (`canceled` true). Ratios (`mean_delay = sum_delay / n_valid`, `share_delayed = n_delayed / n_valid`, `share_canceled = n_canceled / n_stops`) are computed in the app.
 
 | Table | Grain / columns | Rows (est.) |
 |---|---|---|
-| `stops_sample` | 50,000 stops per month, deterministic (`order by hash(id)`): id, eva, station_name, train_type, train_category, line_key, route_pos, month, date, hour, weekday, is_holiday (state-level: holiday in the station's federal state, nationwide fallback for unmatched stations), arr_delay (Int16, nullable), dep_delay (Int16, nullable), delayed (bool, nullable), canceled, prev_dep_delay (Int16, nullable), is_major, station_category (Int8, nullable) | 600 k |
+| `stops_sample` | rows of the `stops` view (R1 excluded), 50,000 stops per month, deterministic (`order by hash(id)`): id, eva, station_name, train_type, train_category, line_key, route_pos, month, date, hour, weekday, is_holiday (state-level: holiday in the station's federal state, nationwide fallback for unmatched stations), arr_delay (Int16, nullable), dep_delay (Int16, nullable), delayed (bool, nullable), canceled, label_class (code), prev_dep_delay (Int16, nullable), is_major, station_category (Int8, nullable) | 600 k |
 | `agg_station_month_type` | eva, month, train_category + measures | ~250 k |
 | `agg_station_hour` | eva, hour + measures (all months, all categories) | ~127 k |
 | `agg_major_hour_weekday_type` | eva (is_major only), hour, weekday, train_category + measures | ~67 k |
 | `agg_hour_weekday_type` | month, hour, weekday, train_category + measures | ~8 k |
 | `agg_daily_type` | date, month, weekday, is_holiday_national, train_category + measures | ~1.5 k |
-| `agg_line_route` | line_key, train_category, route_pos, station_name (mode), n_stops, n_valid, sum_delay, n_delayed, p50_delay, p90_delay; lines with ≥ 6,000 stops in the period | ~80 k |
-| `agg_line_kpi` | line_key, train_category, n_stops, n_valid, n_stations, sum_delay, n_delayed, n_canceled, p50_delay, p90_delay, delay_gain (mean arr_delay at last position minus at position 2) | ~3 k |
+| `agg_line_route` | additional stops excluded; line_key, train_category, route_pos, station_name (mode), n_stops, n_valid, sum_delay, n_delayed, p50_delay, p90_delay; lines with ≥ 6,000 stops in the period | ~80 k |
+| `agg_line_kpi` | line_key, train_category, n_stops, n_valid, n_stations, sum_delay, n_delayed, n_canceled, p50_delay, p90_delay, delay_gain (mean arr_delay at the last position below 100 minus at position 2) | ~3 k |
 | `agg_station_kpi` | eva, name, is_major, category, n_stops, n_valid, sum_delay, n_delayed, n_canceled, p50_delay, p90_delay | ~5.3 k |
 | `stations` | eva, name, lat, lon, category (Int8), federal_state, n_stops, is_major, matched | ~5.3 k |
-| `data_quality` | month, n_stops, n_stations, hours_with_data, hours_expected, n_canceled, n_replacement, n_additional, n_no_plan, n_no_arrival, n_duplicate_ids | 12 |
-| `manifest.json` | built_at, months (list), rows_raw, tables {name: {rows, bytes}}, unmatched_stations {count, stops} | – |
+| `data_quality` | month, n_stops, n_stations, hours_with_data, hours_expected (window days of the month × 24, so November has 28 days), n_canceled, n_replacement, n_additional, n_no_plan, n_no_arrival, n_duplicate_ids, n_planless_hours (planned hours, counted on the `interim` view, in which more than half of the rows have `has_plan_record` false; notebook 02 §4 — this is what the dataset README calls lost hours), n_untyped (R1, from the interim files), n_arr_labels (rail stops whose arrival label class is K, T5, T6, T7, R2 or R3), n_plan_copy (R2), n_stale (T5) | 12 |
+| `dq_daily` | date, n_arr_labels, n_plan_copy, n_stale (rail categories only) | ~363 |
+| `collector_runs` | run_start, run_end (Berlin local), n_requests, gap_h (hours to the next run start, NULL for the last); a run is a cluster of snapshot times with no pause over 30 min (notebook 03 §2) | ~1.5 k |
+| `manifest.json` | built_at, months (list), rows_raw, tables {name: {rows, bytes}}, unmatched_stations {count, stops}, label_classes {code: rows} | – |
 
 ## Review Focus
 
 1. Origin stops (no `arrival_planned_time`) must count in `n_stops` but never as delay 0 or as "pünktlich" → test in Task 2 (`test_origin_stop_has_null_delay`).
-2. Cancelled stops carrying `delay_in_min = 0` must get `arr_delay` NULL, `delayed` NULL, `canceled` true → Task 2 (`test_canceled_stop_is_not_punctual`).
+2. Cancelled stops carrying `delay_in_min = 0` must get `arr_delay` NULL, `delayed` NULL, `canceled` true → Task 2 (`test_canceled_stop_is_not_punctual`). The same holds for plan copies (R2) and stale forecasts (T5) → Task 2 (`test_label_classes_null_unreported_delays`).
 3. An EVA with leading zero must join db-stations by 7-digit `id` and by `additionalIds`; unmatched EVAs stay in `stations` with `matched = false` and are counted in the Datenqualität tab → Task 3 (`test_eva_join_uses_id_and_additional_ids`).
-4. An unknown or operator-coded `train_type` (e.g. `HLB`) must become `Regionalverkehr`; the app's four categories must cover 100 % of stops → Task 2 (`test_category_mapping`).
+4. An unknown or operator-coded `train_type` (e.g. `HLB`) must become `Regionalverkehr`, a NULL `train_type` must stay NULL (class R1, outside the `stops` view); the app's four categories must cover 100 % of the `stops` view → Task 2 (`test_category_mapping`).
 5. A sidebar filter combination with zero valid stops (e.g. Fernverkehr at a small station) must render the placeholder "Keine Daten für diese Auswahl", never a traceback or a division by zero → Task 6 (`test_kpis_on_empty_frame`) and Task 7 (placeholder helper used by every render).
+6. `prev_dep_delay` must come from the same day's ride, from position − 1 exactly, and only from a reported departure → Task 2 (`test_prev_dep_delay_uses_day_ride_and_reported_departure`).
+7. Rows planned outside the file month or before 2025-11-03 must not reach the interim file; the label-class totals over the window must equal notebook 03 → Task 2 (`test_window_and_boundary_rows`) and Task 5 Step 6.
 
 ---
 
-### Task 1: Project setup, schema check, raw download
+### Task 1: Project setup, schema check, input files
 
 **Files:**
 - Modify: `pyproject.toml` (dev group), `.gitignore`, `README.md`
 - Create: `etl/__init__.py`, `etl/schema.py`, `tests/__init__.py`, `tests/conftest.py`, `tests/test_schema.py`
 
 **Interfaces:**
-- Produces: `etl.schema.EXPECTED_COLUMNS: dict[str, str]` (column → DuckDB type as listed in Data facts); `etl.schema.check_schema(path: Path) -> list[str]` (empty list = OK; otherwise strings `"missing: <col>"`, `"type: <col> expected <t> got <u>"`); `python -m etl.schema <parquet>...` prints one line per file and exits 1 on any problem.
-- Produces: `tests/conftest.py` fixture `raw_month(tmp_path) -> Path` writing a parquet file with the exact raw schema (pyarrow, `timestamp[ns]`) and these rows: ride R1 (`RE`, line `10`, destination `Frankfurt (Main) Hbf`) with pos 1 origin (arrival fields NULL, departure 2025-12-25 08:00 planned, 08:03 change), pos 2 (arrival planned 08:20, change 08:30; departure 08:21/08:31), pos 3 cancelled (`arrival_is_canceled` true, `delay_in_min` 0, arrival planned 08:40, change 08:40); one `ICE` stop (line_number NULL, train_number `123`) at eva `08000284` on 2025-11-01 17:05 planned / 17:04 change (early arrival; Allerheiligen, a holiday in Bayern only); one `HLB` stop at eva `08089028` with arrival 2025-11-01 09:00 planned / 09:02 change (Berlin, no holiday); one `S` stop and one `Bus` stop that are origin stops (position 1, departure timestamps only); one `RB` row with `has_plan_record` false and all four plan/change timestamps NULL. Every single-stop row has its own ride id and `train_line_station_num` 1. Give each row a unique `id`, eva values from {`08000284`, `08089028`, `08099999`}, `time` = the departure change timestamp where present, else the arrival change timestamp, else 2025-12-04 12:00 (never NULL).
+- Produces: `etl.schema.EXPECTED_COLUMNS: dict[str, str]` (column → DuckDB type as listed in Data facts); `etl.schema.EXPECTED_CHANGE_COLUMNS: dict[str, str]` (only the change-file columns the label port reads: `id`, `snapshot_timestamp`, the four arrival/departure `change_time`/`cancellation_time` columns, the four `planned_status`/`change_status` columns, `train_label_type`, and the five `replaced_train_*` columns); `etl.schema.check_schema(path: Path, expected: dict[str, str] = EXPECTED_COLUMNS) -> list[str]` (empty list = OK; otherwise strings `"missing: <col>"`, `"type: <col> expected <t> got <u>"`); `python -m etl.schema [--change] <parquet>...` prints one line per file and exits 1 on any problem (`--change` checks against `EXPECTED_CHANGE_COLUMNS`).
+- Produces: `tests/conftest.py` fixtures `raw_month(tmp_path) -> Path` and `raw_change(tmp_path) -> Path`, both for month **2026-01**. `raw_month` has the exact raw schema (pyarrow, `timestamp[ns]`). Every row has `id = <train_line_ride_id>-<YYMMDDHHMM of the ride's first planned time>-<train_line_station_num>`, an eva from {`08000284` (Nürnberg, Bayern), `08089028` (Berlin Ostkreuz), `08099999` (unmatched)}, `time` = departure change, else arrival change, else planned time (never NULL), and `has_plan_record` true unless stated. `raw_change` has the `EXPECTED_CHANGE_COLUMNS` (all NULL unless stated); a snapshot row copies `id`, `arrival_change_time` and `departure_change_time` from its raw row. Rows (times Berlin local unless marked UTC):
+
+| # | Row in `raw_month` | Snapshot in `raw_change` (UTC) | Expected |
+|---|---|---|---|
+| 1 | ride `R1` (`RE`, line `10`, destination `Frankfurt (Main) Hbf`) on 2026-01-01 (Thursday, Neujahr), pos 1 origin: departure planned 08:00, change 08:03 | 2026-01-01 08:00 | T4; dep_delay 3, arr_delay NULL |
+| 2 | R1 2026-01-01 pos 2: arrival 08:20/08:30, departure 08:21/08:31 | 2026-01-01 08:00 | K; arr_delay 10, delayed, prev_dep_delay 3 |
+| 3 | R1 2026-01-01 pos 3: arrival 08:40/08:40, `arrival_is_canceled` true, `delay_in_min` 0 | 2026-01-01 08:00 | T3; arr_delay NULL, canceled |
+| 4 | R1 2026-01-01 pos 101, `is_additional_stop` true: arrival 08:50/08:52 | 2026-01-01 08:00 | K; arr_delay 2, prev_dep_delay NULL |
+| 5 | R1 2026-01-02 pos 1 origin: departure 08:00/08:00 | 2026-01-02 07:50 | T4; dep_delay 0 |
+| 6 | R1 2026-01-02 pos 2: arrival 08:20/08:20, departure 08:21/08:21 (plan copied in) | none | R2; arr_delay and dep_delay NULL, prev_dep_delay 0 |
+| 7 | R1 2026-01-02 pos 3: arrival 08:40/08:45 | 2026-01-02 07:30 (08:30 Berlin, before 08:45) | T5; arr_delay NULL, prev_dep_delay NULL |
+| 8 | `ICE` (line NULL, train_number `123`) at `08000284` on 2026-01-06 (Heilige Drei Könige, Bayern only): arrival 17:05/17:04 | 2026-01-06 17:00 | K; arr_delay −1, is_holiday true |
+| 9 | `HLB` at `08089028` on 2026-01-06: arrival 09:00/09:02 | 2026-01-06 09:00 | K; arr_delay 2, is_holiday false |
+| 10 | `RE` (line NULL, train_number `4711`, destination NULL) at `08099999` on 2026-01-10: arrival 12:00/10:50 | 2026-01-10 12:00 | R3; arr_delay NULL |
+| 11 | `S` origin stop at `08089028` on 2026-01-07: departure 07:00/07:01 | 2026-01-07 07:00 | T4 |
+| 12 | `Bus` origin stop at `08099999` on 2026-01-07: departure 07:00/07:00 | none | T1; all delays NULL |
+| 13 | `train_type` NULL, `has_plan_record` false, all four plan/change timestamps NULL, `time` 2026-01-08 12:00, eva `08099999` | none | R1; in the interim file, not in the `stops` view |
+| 14 | `RE` at `08099999` planned 2025-12-31 23:50 (boundary day) | none | dropped by the window rule |
+| 15 | `RE` at `08099999` planned 2026-02-01 00:10 (boundary day) | none | dropped by the window rule |
+
+Rows 8–15 are single-stop rides with their own ride id and `train_line_station_num` 1. Totals for the `stops` view: 12 stops, 4 valid (rows 2, 4, 8, 9; `sum_delay` 13), 1 delayed, 1 cancelled. Collector runs in `raw_change`: 6.
 
 - [ ] **Step 1: Add dev tooling and pytest config**
 
@@ -88,8 +136,10 @@ def test_expected_columns_count():
     assert EXPECTED_COLUMNS["delay_in_min"] == "INTEGER"
     assert EXPECTED_COLUMNS["arrival_planned_time"] == "TIMESTAMP_NS"
 
-def test_fixture_passes_schema_check(raw_month):
+def test_fixture_passes_schema_check(raw_month, raw_change):
+    from etl.schema import EXPECTED_CHANGE_COLUMNS
     assert check_schema(raw_month) == []
+    assert check_schema(raw_change, EXPECTED_CHANGE_COLUMNS) == []
 
 def test_missing_column_is_reported(raw_month, tmp_path):
     import duckdb
@@ -112,27 +162,28 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'etl.schema'` (conftes
 Run: `uv run pytest tests/test_schema.py -v`
 Expected: 3 passed.
 
-- [ ] **Step 6: Rename the branch and make the first commit**
+- [ ] **Step 6: Commit**
+
+The branch is already `main`. The baseline commit must exist (`git log` not empty); if it does not, stop and ask Tobias.
 
 ```bash
-git symbolic-ref HEAD refs/heads/main
-git add .gitignore .python-version README.md pyproject.toml uv.lock requirements.txt notes.md CSTAT_Project.pdf CSTAT_Project.pptx docs etl tests app data/processed/.gitkeep data/raw/.gitkeep
-git commit -m "chore: project scaffold, spec, plan and raw schema check"
+git add .gitignore pyproject.toml uv.lock etl tests
+git commit -m "chore: dev tooling and raw schema check"
 ```
 
-- [ ] **Step 7: Start the raw download in the background (4.3 GB) and fetch the station file**
+- [ ] **Step 7: Document the downloads in the README**
+
+All inputs are already in `data/raw/`. Add the commands that recreate them to the README section "Daten neu aufbereiten":
 
 ```bash
-uv run hf download piebro/deutsche-bahn-data --repo-type dataset --include "monthly_processed_data/data-2025-1[12].parquet" --include "monthly_processed_data/data-2026-*.parquet" --local-dir data/raw
+uv run hf download piebro/deutsche-bahn-data --repo-type dataset --include "monthly_processed_data/data-2025-1[12].parquet" --include "monthly_processed_data/data-2026-*.parquet" --include "monthly_processed_data_change/data-2025-1[12].parquet" --include "monthly_processed_data_change/data-2026-*.parquet" --local-dir data/raw
 curl -L -o data/raw/db-stations-full.ndjson https://unpkg.com/db-stations@5.0.2/full.ndjson
 ```
 
-Run the `hf download` in the background; it skips the October file already present. Add both commands to the README section "Daten neu aufbereiten".
+- [ ] **Step 8: Check all 24 input files**
 
-- [ ] **Step 8: Check all 12 raw files once the download has finished**
-
-Run: `uv run python -m etl.schema data/raw/monthly_processed_data/data-*.parquet`
-Expected: 12 lines ending in `OK`, exit code 0. If a 2025 or early-2026 file reports a type difference (the dataset notes schema changes during 2026), record it in the plan's Data facts and widen `EXPECTED_COLUMNS` to accept both types for that column before continuing with Task 5.
+Run: `uv run python -m etl.schema data/raw/monthly_processed_data/data-2025-1[12].parquet data/raw/monthly_processed_data/data-2026-*.parquet && uv run python -m etl.schema --change data/raw/monthly_processed_data_change/data-2025-1[12].parquet data/raw/monthly_processed_data_change/data-2026-*.parquet`
+Expected: 24 lines ending in `OK`, exit code 0. Notebook 02 already showed identical schemas for the monthly files; if a change file differs, record it in Data facts and widen `EXPECTED_CHANGE_COLUMNS` before Task 2.
 
 - [ ] **Step 9: Commit**
 
@@ -141,17 +192,18 @@ git add README.md etl/schema.py
 git commit -m "feat(etl): schema check over all raw months"
 ```
 
-### Task 2: Per-month transform (raw → interim)
+### Task 2: Per-month transform with label classes (raw + change → interim)
 
 **Files:**
-- Create: `etl/transform.py`
+- Create: `etl/transform.py`, `etl/labels.py`
 - Test: `tests/test_transform.py`
 
 **Interfaces:**
 - Produces: `FERNVERKEHR: frozenset[str] = {"ICE","IC","EC","ECE","IR","RJ","RJX","NJ","EN","TGV","FLX","D","EUR"}`, `BUS: frozenset[str] = {"BUS","SEV","BSV","BV","BVS"}`, `CATEGORIES = ["Fernverkehr","Regionalverkehr","S-Bahn","Bus/SEV"]`.
-- Produces: `category_sql(col: str = "train_type") -> str` (DuckDB CASE on `upper(col)`: FERNVERKEHR → Fernverkehr; `'S'` or regex `^S[0-9]+$` → S-Bahn; BUS → Bus/SEV; else Regionalverkehr).
+- Produces: `category_sql(col: str = "train_type") -> str` (DuckDB CASE on `upper(col)`: NULL → NULL; FERNVERKEHR → Fernverkehr; `'S'` or regex `^S[0-9]+$` → S-Bahn; BUS → Bus/SEV; else Regionalverkehr).
+- Produces in `etl/labels.py` (port of notebook 03 §2–3): `PASSES_SQL: str`; `reduce_changes(con, change_path: Path, table: str = "per_id") -> None` (one row per id: `chosen_snap` = newest Berlin-local snapshot that passes, `chosen_act`/`chosen_dct` via `arg_max_null(..., snap)` over passing snapshots); `source_sql(kind: str) -> str` (`'A'` reported, `'B'` forecast, `'C'` plan copy, NULL when cancelled or no planned time of that kind); `LABEL_CLASS_SQL: str` (the class codes of Global Constraints, in that order); `collector_runs(change_paths: list[Path]) -> pd.DataFrame` (the `collector_runs` bundle table).
 - Produces: `holiday_dates(years: Iterable[int]) -> list[datetime.date]` (nationwide `holidays.country_holidays("DE", years=years)`); `STATE_CODES: dict[str, str]` mapping the 16 `holidays` subdivision codes to the state names used by db-stations (`{"BW": "Baden-Württemberg", "BY": "Bayern", "BE": "Berlin", "BB": "Brandenburg", "HB": "Bremen", "HH": "Hamburg", "HE": "Hessen", "MV": "Mecklenburg-Vorpommern", "NI": "Niedersachsen", "NW": "Nordrhein-Westfalen", "RP": "Rheinland-Pfalz", "SL": "Saarland", "SN": "Sachsen", "ST": "Sachsen-Anhalt", "SH": "Schleswig-Holstein", "TH": "Thüringen"}`); `holiday_table(years: Iterable[int]) -> pd.DataFrame` with columns `date`, `federal_state` (one row per state holiday incl. the nationwide ones, from `holidays.country_holidays("DE", subdiv=code, years=years)` per code).
-- Produces: `build_interim(raw_path: Path, out_path: Path, month: str, holidays: list[datetime.date]) -> int` (rows written). Interim columns: id, eva, station_name, train_type, train_category, line_key, ride_id, route_pos (SMALLINT), time, planned_ts (`coalesce(arrival_planned_time, departure_planned_time, time)`), date (DATE of planned_ts), month (the parameter), hour (TINYINT of planned_ts), weekday (TINYINT `isodow(planned_ts)`), is_holiday_national, arr_delay (SMALLINT, NULL unless both arrival timestamps present and not canceled), dep_delay (SMALLINT, same rule with departure timestamps), delayed (BOOLEAN, NULL when arr_delay NULL), canceled, prev_dep_delay (SMALLINT, `lag(dep_delay) over (partition by ride_id order by route_pos)`), is_replacement, is_additional, has_plan_record. Written with `COPY ... TO ... (FORMAT parquet, COMPRESSION zstd)`. Set `preserve_insertion_order = false` on the connection.
+- Produces: `build_interim(raw_path: Path, change_path: Path, out_path: Path, month: str, holidays: list[datetime.date]) -> int` (rows written). Rows: the window rule of Global Constraints. Interim columns: id, eva, station_name, train_type, train_category (NULL for R1), line_key, ride_id (raw `train_line_ride_id`), ride_key, route_pos (SMALLINT), time, planned_ts (`coalesce(arrival_planned_time, departure_planned_time, time)`), date (DATE of planned_ts), month (the parameter), hour (TINYINT of planned_ts), weekday (TINYINT `isodow(planned_ts)`), is_holiday_national, label_class, arr_delay (SMALLINT), dep_delay (SMALLINT), delayed (BOOLEAN), canceled, prev_dep_delay (SMALLINT), all four per Global Constraints, is_replacement, is_additional, has_plan_record. Written with `COPY ... TO ... (FORMAT parquet, COMPRESSION zstd)`. Set `preserve_insertion_order = false` on the connection.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -160,47 +212,75 @@ git commit -m "feat(etl): schema check over all raw months"
 import datetime as dt
 import duckdb
 import pandas as pd
+from etl.labels import collector_runs
 from etl.transform import STATE_CODES, build_interim, category_sql, holiday_dates, holiday_table
 
-def interim(raw_month, tmp_path) -> pd.DataFrame:
-    out = tmp_path / "stops-2025-12.parquet"
-    build_interim(raw_month, out, "2025-12", holiday_dates([2025]))
-    return duckdb.sql(f"select * from '{out.as_posix()}' order by ride_id, route_pos").df()
+def interim(raw_month, raw_change, tmp_path) -> pd.DataFrame:
+    out = tmp_path / "stops-2026-01.parquet"
+    build_interim(raw_month, raw_change, out, "2026-01", holiday_dates([2026]))
+    return duckdb.sql(f"select * from '{out.as_posix()}' order by ride_key, route_pos").df()
 
-def test_origin_stop_has_null_delay(raw_month, tmp_path):
-    r1 = interim(raw_month, tmp_path).query("ride_id == 'R1'")
-    origin = r1[r1.route_pos == 1].iloc[0]
-    assert pd.isna(origin.arr_delay) and pd.isna(origin.delayed) and origin.dep_delay == 3
+def stop(df, ride_key, pos):
+    return df[(df.ride_key == ride_key) & (df.route_pos == pos)].iloc[0]
 
-def test_arrival_delay_and_prev_departure_delay(raw_month, tmp_path):
-    r1 = interim(raw_month, tmp_path).query("ride_id == 'R1'")
-    second = r1[r1.route_pos == 2].iloc[0]
-    assert second.arr_delay == 10 and second.delayed and second.prev_dep_delay == 3
-    assert second.hour == 8 and second.weekday == 4 and second.is_holiday_national  # 2025-12-25 is a Thursday
+def test_origin_stop_has_null_delay(raw_month, raw_change, tmp_path):
+    origin = stop(interim(raw_month, raw_change, tmp_path), "R1-2601010800", 1)
+    assert pd.isna(origin.arr_delay) and pd.isna(origin.delayed) and origin.dep_delay == 3 and origin.label_class == "T4"
 
-def test_canceled_stop_is_not_punctual(raw_month, tmp_path):
-    third = interim(raw_month, tmp_path).query("ride_id == 'R1' and route_pos == 3").iloc[0]
-    assert third.canceled and pd.isna(third.arr_delay) and pd.isna(third.delayed)
+def test_arrival_delay_and_prev_departure_delay(raw_month, raw_change, tmp_path):
+    second = stop(interim(raw_month, raw_change, tmp_path), "R1-2601010800", 2)
+    assert second.arr_delay == 10 and second.delayed and second.prev_dep_delay == 3 and second.label_class == "K"
+    assert second.hour == 8 and second.weekday == 4 and second.is_holiday_national  # 2026-01-01 is a Thursday
+
+def test_canceled_stop_is_not_punctual(raw_month, raw_change, tmp_path):
+    third = stop(interim(raw_month, raw_change, tmp_path), "R1-2601010800", 3)
+    assert third.canceled and pd.isna(third.arr_delay) and pd.isna(third.delayed) and third.label_class == "T3"
+
+def test_label_classes_null_unreported_delays(raw_month, raw_change, tmp_path):
+    df = interim(raw_month, raw_change, tmp_path)
+    copy, stale = stop(df, "R1-2601020800", 2), stop(df, "R1-2601020800", 3)
+    assert copy.label_class == "R2" and pd.isna(copy.arr_delay) and pd.isna(copy.dep_delay)
+    assert stale.label_class == "T5" and pd.isna(stale.arr_delay)
+    assert df.groupby("label_class").size().to_dict() == {"K": 4, "R1": 1, "R2": 1, "R3": 1, "T1": 1, "T3": 1, "T4": 3, "T5": 1}
+    bus = df[df.train_category == "Bus/SEV"]
+    assert len(bus) == 1 and bus.arr_delay.isna().all() and bus.dep_delay.isna().all()
+
+def test_prev_dep_delay_uses_day_ride_and_reported_departure(raw_month, raw_change, tmp_path):
+    df = interim(raw_month, raw_change, tmp_path)
+    assert stop(df, "R1-2601020800", 2).prev_dep_delay == 0      # day 2's own origin, not day 1's 3
+    assert pd.isna(stop(df, "R1-2601020800", 3).prev_dep_delay)  # previous departure is a plan copy
+    extra = stop(df, "R1-2601010800", 101)
+    assert extra.arr_delay == 2 and pd.isna(extra.prev_dep_delay)
+
+def test_window_and_boundary_rows(raw_month, raw_change, tmp_path):
+    df = interim(raw_month, raw_change, tmp_path)
+    assert len(df) == 13 and df.train_category.isna().sum() == 1  # rows 14 and 15 dropped, R1 kept
+    assert df.planned_ts.between(pd.Timestamp("2026-01-01"), pd.Timestamp("2026-01-31 23:59")).all()
 
 def test_category_mapping():
-    df = pd.DataFrame({"train_type": ["ICE", "HLB", "S", "s41", "Bus", "SEV", "RE", "ÖBA"]})
+    df = pd.DataFrame({"train_type": ["ICE", "HLB", "S", "s41", "Bus", "SEV", "RE", "ÖBA", None]})
     got = duckdb.sql(f"select {category_sql()} as c from df").df()["c"].tolist()
-    assert got == ["Fernverkehr", "Regionalverkehr", "S-Bahn", "S-Bahn", "Bus/SEV", "Bus/SEV", "Regionalverkehr", "Regionalverkehr"]
+    assert got[:8] == ["Fernverkehr", "Regionalverkehr", "S-Bahn", "S-Bahn", "Bus/SEV", "Bus/SEV", "Regionalverkehr", "Regionalverkehr"]
+    assert pd.isna(got[8])
 
-def test_line_key_and_types(raw_month, tmp_path):
-    df = interim(raw_month, tmp_path)
+def test_line_key_and_types(raw_month, raw_change, tmp_path):
+    df = interim(raw_month, raw_change, tmp_path)
     assert df.query("ride_id == 'R1'").line_key.iloc[0] == "RE 10 -> Frankfurt (Main) Hbf"
     assert str(df.arr_delay.dtype) in ("Int16", "int16", "float64")  # SMALLINT with NULLs
-    assert (df.month == "2025-12").all() and df.eva.str.len().eq(8).all()
-    assert df.query("has_plan_record == False").planned_ts.notna().all()
+    assert (df.month == "2026-01").all() and df.eva.str.len().eq(8).all()
 
 def test_holidays_national_and_state():
     assert dt.date(2026, 10, 3) in holiday_dates([2026])
-    assert dt.date(2026, 11, 1) not in holiday_dates([2026])  # Allerheiligen is regional
-    t = holiday_table([2025])
+    assert dt.date(2026, 1, 6) not in holiday_dates([2026])  # Heilige Drei Könige is regional
+    t = holiday_table([2026])
     assert len(STATE_CODES) == 16 and set(t.federal_state) == set(STATE_CODES.values())
-    assert ("2025-11-01", "Bayern") in set(zip(t.date.astype(str), t.federal_state))
-    assert ("2025-11-01", "Berlin") not in set(zip(t.date.astype(str), t.federal_state))
+    assert ("2026-01-06", "Bayern") in set(zip(t.date.astype(str), t.federal_state))
+    assert ("2026-01-06", "Berlin") not in set(zip(t.date.astype(str), t.federal_state))
+
+def test_collector_runs(raw_change):
+    runs = collector_runs([raw_change])
+    assert len(runs) == 6 and runs.run_start.iloc[0] == pd.Timestamp("2026-01-01 09:00")  # UTC 08:00 -> Berlin
+    assert runs.gap_h.iloc[0] == 23.5 and pd.isna(runs.gap_h.iloc[-1])
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -210,23 +290,23 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'etl.transform'`.
 
 - [ ] **Step 3: Implement `etl/transform.py`**
 
-Register the holiday list as a DuckDB table (`con.register("holidays", pd.DataFrame({"date": ...}))`) and left join on `date`. The early-arrival ICE row must yield `arr_delay = -1` (no clipping in the ETL).
+Port the connection setup (`LOAD icu` for time zones, memory limit, spill directory) from notebook 03 cell 1 and `PASSES`, the `per_id` reduction, the source expressions and `LABEL_CLASS` from cells 5, 9 and 10 into `etl/labels.py`; do not re-derive them. Register the holiday list as a DuckDB table (`con.register("holidays", pd.DataFrame({"date": ...}))`) and left join on `date`. The early-arrival ICE row must yield `arr_delay = -1` (no clipping in the ETL). Set `memory_limit` and a `temp_directory` under `data/interim/tmp` on the connection; the real months need them.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_transform.py -v`
-Expected: 6 passed.
+Expected: 10 passed.
 
-- [ ] **Step 5: Smoke-run on the real October file and record timing**
+- [ ] **Step 5: Smoke-run on the real October files and record timing**
 
-Run: `uv run python -c "from pathlib import Path; from etl.transform import *; print(build_interim(Path('data/raw/monthly_processed_data/data-2026-10.parquet'), Path('data/interim/stops-2026-10.parquet'), '2026-10', holiday_dates([2026])))"`
-Expected: prints 15211477; then `uv run python -c "import duckdb; print(duckdb.sql(\"select count(*) n, count(arr_delay) valid, avg(arr_delay) mean, avg(cast(delayed as int)) share from 'data/interim/stops-2026-10.parquet'\"))"` shows valid ≈ 13.5 M, mean ≈ 3.15, share ≈ 0.16.
+Run: `uv run python -c "from pathlib import Path; from etl.transform import *; print(build_interim(Path('data/raw/monthly_processed_data/data-2026-10.parquet'), Path('data/raw/monthly_processed_data_change/data-2026-10.parquet'), Path('data/interim/stops-2026-10.parquet'), '2026-10', holiday_dates([2026])))"`
+Expected: about 4 minutes. Then `uv run python -c "import duckdb; print(duckdb.sql(\"select label_class, count(*) n, avg(arr_delay) mean from 'data/interim/stops-2026-10.parquet' group by 1 order by 1\"))"` shows all eleven classes. October is the worst month: among rail rows with an arrival label, stale forecasts are 4.29 % and plan copies 3.84 % (notebook 03 cell 12), so R2 plus T5 come to about 8 %. The exact cross-check against notebook 03 runs over all months in Task 5 Step 6.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add etl/transform.py tests/test_transform.py
-git commit -m "feat(etl): per-month transform with arrival delay, categories, holidays"
+git add etl/transform.py etl/labels.py tests/test_transform.py tests/conftest.py
+git commit -m "feat(etl): per-month transform with label classes, ride key, categories, holidays"
 ```
 
 ### Task 3: Station coordinates and station table
@@ -237,7 +317,7 @@ git commit -m "feat(etl): per-month transform with arrival delay, categories, ho
 
 **Interfaces:**
 - Produces: `load_station_index(ndjson_path: Path) -> pd.DataFrame` with columns `eva_key` (int64; one row per `id` and per entry of `additionalIds`), `name`, `lat`, `lon`, `category` (Int8), `federal_state`; read with `duckdb.read_ndjson(path, maximum_object_size=4_000_000)`; duplicates on `eva_key` keep the first.
-- Produces: `build_stations(interim_glob: str, index: pd.DataFrame, n_major: int = 100) -> pd.DataFrame` with the `stations` bundle columns (eva, name, lat, lon, category, federal_state, n_stops, is_major, matched). `name` is the most frequent `station_name` in the interim data (not the db-stations name); `is_major` = top `n_major` by `n_stops`; join via `cast(eva as bigint) = eva_key`.
+- Produces: `build_stations(interim_glob: str, index: pd.DataFrame, n_major: int = 100) -> pd.DataFrame` with the `stations` bundle columns (eva, name, lat, lon, category, federal_state, n_stops, is_major, matched), computed over interim rows with `label_class <> 'R1'`. `name` is the most frequent `station_name` in the interim data (not the db-stations name); `is_major` = top `n_major` by `n_stops`; join via `cast(eva as bigint) = eva_key`.
 - Fixture `stations_ndjson`: two records, `{"id":"8011162","additionalIds":["8089028"],"name":"Ostkreuz","location":{"latitude":52.503037,"longitude":13.469105},"category":2,"federalState":"Berlin"}` and `{"id":"8000284","additionalIds":[],"name":"Nürnberg Hbf","location":{"latitude":49.4456,"longitude":11.0823},"category":1,"federalState":"Bayern"}`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -253,8 +333,8 @@ def test_index_has_additional_ids(stations_ndjson):
     assert set(idx.eva_key) == {8011162, 8089028, 8000284}
     assert idx.set_index("eva_key").loc[8089028, "lat"] == 52.503037
 
-def test_eva_join_uses_id_and_additional_ids(raw_month, stations_ndjson, tmp_path):
-    build_interim(raw_month, tmp_path / "stops-2025-12.parquet", "2025-12", holiday_dates([2025]))
+def test_eva_join_uses_id_and_additional_ids(raw_month, raw_change, stations_ndjson, tmp_path):
+    build_interim(raw_month, raw_change, tmp_path / "stops-2026-01.parquet", "2026-01", holiday_dates([2026]))
     st = build_stations((tmp_path / "stops-*.parquet").as_posix(), load_station_index(stations_ndjson), n_major=2)
     by = st.set_index("eva")
     assert by.loc["08089028", "matched"] and by.loc["08089028", "lat"] == 52.503037
@@ -277,7 +357,7 @@ Expected: 2 passed.
 
 - [ ] **Step 5: Check real coverage on the October interim file**
 
-Run: `uv run python -c "from etl.stations import *; st = build_stations('data/interim/stops-2026-10.parquet', load_station_index(__import__('pathlib').Path('data/raw/db-stations-full.ndjson'))); print(len(st), st.matched.mean(), st[~st.matched].n_stops.sum() / st.n_stops.sum()); print(st[~st.matched].nlargest(5, 'n_stops'))"`
+Run (stations count may be a few lower than 5,295 now that R1 and boundary rows are gone): `uv run python -c "from etl.stations import *; st = build_stations('data/interim/stops-2026-10.parquet', load_station_index(__import__('pathlib').Path('data/raw/db-stations-full.ndjson'))); print(len(st), st.matched.mean(), st[~st.matched].n_stops.sum() / st.n_stops.sum()); print(st[~st.matched].nlargest(5, 'n_stops'))"`
 Expected: 5295 stations, matched share ≈ 0.995, unmatched stop share ≈ 0.004, Ottensen at the top of the unmatched list.
 
 - [ ] **Step 6: Commit**
@@ -295,58 +375,65 @@ git commit -m "feat(etl): station table with db-stations coordinates"
 
 **Interfaces:**
 - Consumes: interim files (Task 2), `build_stations` output (Task 3).
-- Produces: `register(con: duckdb.DuckDBPyConnection, interim_glob: str, stations: pd.DataFrame, holidays_by_state: pd.DataFrame) -> None` creating views `stops` (interim left-joined with `stations` on eva, adding `is_major`, `station_category` and `federal_state`, then left-joined with `holidays_by_state` on (`date`, `federal_state`); `is_holiday = is_holiday_national OR holiday row present`) and `stations`.
-- Produces one function per bundle table, each `(con) -> pd.DataFrame` with exactly the columns of the Bundle schema: `agg_station_month_type`, `agg_station_hour`, `agg_major_hour_weekday_type`, `agg_hour_weekday_type`, `agg_daily_type`, `agg_line_route(con, min_stops: int = 6000)`, `agg_line_kpi(con, min_stops: int = 6000)`, `agg_station_kpi`, `data_quality(con, months: list[str])`, `stops_sample(con, months: list[str], per_month: int = 50000)`.
+- Produces: `register(con: duckdb.DuckDBPyConnection, interim_glob: str, stations: pd.DataFrame, holidays_by_state: pd.DataFrame) -> None` creating views `interim` (all interim rows, including R1) and `stops` (interim rows with `label_class <> 'R1'`, left-joined with `stations` on eva, adding `is_major`, `station_category` and `federal_state`, then left-joined with `holidays_by_state` on (`date`, `federal_state`); `is_holiday = is_holiday_national OR holiday row present`) and `stations`.
+- Produces one function per bundle table, each `(con) -> pd.DataFrame` with exactly the columns of the Bundle schema: `agg_station_month_type`, `agg_station_hour`, `agg_major_hour_weekday_type`, `agg_hour_weekday_type`, `agg_daily_type`, `agg_line_route(con, min_stops: int = 6000)`, `agg_line_kpi(con, min_stops: int = 6000)`, `agg_station_kpi`, `data_quality(con, months: list[str])` (reads the `interim` view for `n_untyped`), `dq_daily(con)`, `stops_sample(con, months: list[str], per_month: int = 50000)`. `collector_runs` comes from `etl.labels`.
 - Produces: `MEASURES_SQL: str` = `"count(*) as n_stops, count(arr_delay) as n_valid, coalesce(sum(arr_delay), 0) as sum_delay, count_if(delayed) as n_delayed, count_if(canceled) as n_canceled"` reused by every aggregate.
-- `data_quality`: `hours_with_data = count(distinct date_trunc('hour', time))`, `hours_expected = days in month × 24`, `n_duplicate_ids = count(*) - count(distinct id)`, `n_no_plan = count_if(not has_plan_record)`, `n_no_arrival = count_if(arr_delay is null and not canceled)`.
+- `data_quality`: `hours_with_data = count(distinct date_trunc('hour', time))`, `hours_expected = window days in month × 24`, label counts as in the Bundle schema, `n_duplicate_ids = count(*) - count(distinct id)`, `n_no_plan = count_if(not has_plan_record)`, `n_no_arrival = count_if(arr_delay is null and not canceled)`.
 - `stops_sample`: per month `select ... from stops where month = ? order by hash(id) limit per_month`, concatenated; `p50_delay`/`p90_delay` use `quantile_cont(arr_delay, 0.5)` / `0.9`.
-- `agg_line_route`: station_name per (line_key, route_pos) = `mode(station_name)`; lines selected by `having count(*) >= min_stops` over the whole period; output ordered by `line_key, route_pos`; `agg_line_kpi.delay_gain` = mean arr_delay at `max(route_pos)` minus at `route_pos = 2` (NULL if either side has `n_valid < 30`).
+- `agg_line_route`: only `route_pos < 100`; station_name per (line_key, route_pos) = `mode(station_name)`; lines selected by `having count(*) >= min_stops` over the whole period; output ordered by `line_key, route_pos`; `agg_line_kpi.delay_gain` = mean arr_delay at `max(route_pos)` minus at `route_pos = 2` (NULL if either side has `n_valid < 30`).
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_aggregate.py
 import duckdb
+import pandas as pd
 import pytest
 from etl import aggregate as ag
 from etl.stations import build_stations, load_station_index
 from etl.transform import build_interim, holiday_dates, holiday_table
 
 @pytest.fixture
-def con(raw_month, stations_ndjson, tmp_path):
-    build_interim(raw_month, tmp_path / "stops-2025-12.parquet", "2025-12", holiday_dates([2025]))
+def con(raw_month, raw_change, stations_ndjson, tmp_path):
+    build_interim(raw_month, raw_change, tmp_path / "stops-2026-01.parquet", "2026-01", holiday_dates([2026]))
     glob = (tmp_path / "stops-*.parquet").as_posix()
     st = build_stations(glob, load_station_index(stations_ndjson), n_major=2)
     c = duckdb.connect()
-    ag.register(c, glob, st, holiday_table([2025]))
+    ag.register(c, glob, st, holiday_table([2026]))
     return c
 
 def test_state_holiday_applies_by_station(con):
-    df = con.sql("select eva, is_holiday, is_holiday_national from stops where date = date '2025-11-01'").df().set_index("eva")
+    df = con.sql("select eva, is_holiday, is_holiday_national from stops where date = date '2026-01-06'").df().set_index("eva")
     assert bool(df.loc["08000284", "is_holiday"]) and not bool(df.loc["08089028", "is_holiday"])  # Bayern vs Berlin
     assert not df.is_holiday_national.any()
 
 def test_station_month_measures_are_additive(con):
     df = ag.agg_station_month_type(con)
     tot = df[["n_stops", "n_valid", "n_delayed", "n_canceled"]].sum()
-    assert tot.n_stops == 8 and tot.n_valid == 3 and tot.n_delayed == 1 and tot.n_canceled == 1
+    assert tot.n_stops == 12 and tot.n_valid == 4 and tot.n_delayed == 1 and tot.n_canceled == 1
+    assert df.sum_delay.sum() == 13
     assert set(df.columns) == {"eva", "month", "train_category", "n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"}
 
 def test_line_route_threshold_and_mode_station(con):
     assert ag.agg_line_route(con, min_stops=100).empty
     route = ag.agg_line_route(con, min_stops=3)
     assert route.line_key.unique().tolist() == ["RE 10 -> Frankfurt (Main) Hbf"]
-    assert route.route_pos.tolist() == [1, 2, 3] and {"p50_delay", "p90_delay"} <= set(route.columns)
+    assert route.route_pos.tolist() == [1, 2, 3] and {"p50_delay", "p90_delay"} <= set(route.columns)  # pos 101 excluded
 
 def test_data_quality_counts(con):
-    dq = ag.data_quality(con, ["2025-12"]).iloc[0]
-    assert dq.hours_expected == 31 * 24 and dq.n_canceled == 1 and dq.n_no_plan == 1 and dq.n_duplicate_ids == 0
+    dq = ag.data_quality(con, ["2026-01"]).iloc[0]
+    assert dq.hours_expected == 31 * 24 and dq.n_canceled == 1 and dq.n_duplicate_ids == 0
+    assert dq.n_untyped == 1 and dq.n_plan_copy == 1 and dq.n_stale == 1
+
+def test_dq_daily(con):
+    day = ag.dq_daily(con).set_index("date").loc[pd.Timestamp("2026-01-02")]
+    assert day.n_arr_labels == 2 and day.n_plan_copy == 1 and day.n_stale == 1
 
 def test_stops_sample_is_capped_and_deterministic(con):
-    a = ag.stops_sample(con, ["2025-12"], per_month=5)
-    b = ag.stops_sample(con, ["2025-12"], per_month=5)
+    a = ag.stops_sample(con, ["2026-01"], per_month=5)
+    b = ag.stops_sample(con, ["2026-01"], per_month=5)
     assert len(a) == 5 and a.id.tolist() == b.id.tolist()
-    assert {"is_major", "station_category", "prev_dep_delay", "line_key"} <= set(a.columns)
+    assert {"is_major", "station_category", "prev_dep_delay", "line_key", "label_class"} <= set(a.columns)
 
 def test_every_table_has_bundle_columns(con):
     assert set(ag.agg_station_hour(con).columns) == {"eva", "hour", "n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"}
@@ -364,7 +451,7 @@ Expected: FAIL with `ImportError` on `etl.aggregate`.
 - [ ] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_aggregate.py -v`
-Expected: 6 passed.
+Expected: 7 passed.
 
 - [ ] **Step 5: Commit**
 
@@ -382,8 +469,8 @@ git commit -m "feat(etl): aggregate tables and deterministic stop sample"
 
 **Interfaces:**
 - Consumes: Tasks 2–4.
-- Produces: `write_bundle(tables: dict[str, pd.DataFrame], out_dir: Path) -> dict[str, int]` (bytes per written parquet, zstd, `pyarrow` writer); `check_bundle(out_dir: Path, max_file: int = 25 * 1024 * 1024, max_total: int = 50_000_000) -> list[str]` (problems; empty = OK); `write_manifest(out_dir: Path, months: list[str], rows_raw: int, sizes: dict[str, int], rows: dict[str, int], unmatched: dict) -> None`; `main(argv: list[str] | None = None) -> int`.
-- CLI: `uv run python -m etl.build --raw data/raw/monthly_processed_data --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10 [--skip-interim]`. `--months` takes first and last month inclusive; `--skip-interim` reuses existing interim files. The run prints per-month row counts, each table's rows and bytes, and the `check_bundle` result, exit 1 on problems.
+- Produces: `write_bundle(tables: dict[str, pd.DataFrame], out_dir: Path) -> dict[str, int]` (bytes per written parquet, zstd, `pyarrow` writer); `check_bundle(out_dir: Path, max_file: int = 25 * 1024 * 1024, max_total: int = 50_000_000) -> list[str]` (problems; empty = OK); `write_manifest(out_dir: Path, months: list[str], rows_raw: int, sizes: dict[str, int], rows: dict[str, int], unmatched: dict, label_classes: dict[str, int] | None = None) -> None`; `main(argv: list[str] | None = None) -> int`.
+- CLI: `uv run python -m etl.build --raw data/raw/monthly_processed_data --changes data/raw/monthly_processed_data_change --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10 [--skip-interim]`. `--months` takes first and last month inclusive; `--skip-interim` reuses existing interim files. The run prints per-month row counts, each table's rows and bytes, and the `check_bundle` result, exit 1 on problems.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -412,7 +499,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'etl.build'`.
 
 - [ ] **Step 3: Implement `etl/build.py`**
 
-`main` order: resolve months → `build_interim` per missing file (skip existing when `--skip-interim`) → `build_stations` → `register(con, glob, stations, holiday_table(years))` → every aggregate → `write_bundle` → `check_bundle` → `write_manifest`. Use one DuckDB connection with `SET preserve_insertion_order = false` and `SET temp_directory = '<interim>/tmp'`.
+`main` order: resolve months → `build_interim` per missing file with its change file (skip existing when `--skip-interim`) → `build_stations` → `register(con, glob, stations, holiday_table(years))` → every aggregate, `dq_daily` and `collector_runs` → `write_bundle` → `check_bundle` → `write_manifest` (with label-class totals from the interim files). Use one DuckDB connection with `SET preserve_insertion_order = false` and `SET temp_directory = '<interim>/tmp'`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -421,29 +508,29 @@ Expected: 2 passed.
 
 - [ ] **Step 5: Build the real bundle (requires the Task 1 download to be complete)**
 
-Run: `uv run python -m etl.build --raw data/raw/monthly_processed_data --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10` (run in the background; expect 15–40 minutes).
-Expected: 12 interim files, 11 parquet tables + `manifest.json` in `data/processed/`, `check_bundle` OK, total well under 50 MB (estimate 12–20 MB). If `stops_sample.parquet` exceeds 20 MB, rerun with `per_month` lowered to 30,000 (expose `--sample-per-month`).
+Run: `uv run python -m etl.build --raw data/raw/monthly_processed_data --changes data/raw/monthly_processed_data_change --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10` (run in the background; expect 40–70 minutes, the label reduction dominates).
+Expected: 12 interim files, 13 parquet tables + `manifest.json` in `data/processed/`, `check_bundle` OK, total well under 50 MB (estimate 12–20 MB). If `stops_sample.parquet` exceeds 20 MB, rerun with `per_month` lowered to 30,000 (expose `--sample-per-month`).
 
-- [ ] **Step 6: Sanity-check the bundle**
+- [ ] **Step 6: Sanity-check the bundle against notebooks 02 and 03**
 
-Run: `uv run python -c "import duckdb; print(duckdb.sql(\"select month, n_stops, hours_with_data, hours_expected from 'data/processed/data_quality.parquet' order by 1\")); print(duckdb.sql(\"select train_category, sum(n_valid) n, sum(sum_delay)/sum(n_valid) mean, sum(n_delayed)/sum(n_valid) share from 'data/processed/agg_station_month_type.parquet' group by 1\"))"`
-Expected: 12 months; July 2026 shows the largest gap (dataset notes 102 missing hours); Fernverkehr mean delay clearly above S-Bahn; no category missing.
+Run: `uv run python -c "import duckdb; print(duckdb.sql(\"select label_class, count(*) n from 'data/interim/stops-*.parquet' group by 1 order by 1\")); print(duckdb.sql(\"select month, n_stops, hours_with_data, hours_expected, n_plan_copy, n_stale from 'data/processed/data_quality.parquet' order by 1\")); print(duckdb.sql(\"select train_category, sum(n_valid) n, sum(sum_delay)/sum(n_valid) mean, sum(n_delayed)/sum(n_valid) share from 'data/processed/agg_station_month_type.parquet' group by 1\"))"`
+Expected: the label-class counts equal the notebook 03 numbers in Data facts (2026-11-05/06) exactly, 178,426,050 rows in total; any difference is a bug in the port, so stop and compare with notebook 03 cell 9 before continuing. 12 months, November with `hours_expected` 672; `n_planless_hours` per month matches notebook 02 cell 18 for the months inside the window (July 2026: 102, the README's lost hours; November may be lower because 1–2 November are outside the window); `hours_expected − hours_with_data` stays small (notebook 02: 30 thin or empty hours in the whole window); Fernverkehr mean delay clearly above S-Bahn; Bus/SEV has `n_valid` 0; no rail category missing.
 
 - [ ] **Step 7: Commit the bundle**
 
 ```bash
 git add etl/build.py tests/test_build.py README.md data/processed
-git commit -m "feat(etl): build CLI and committed data bundle 2025-11..2026-10"
+git commit -m "feat(etl): build CLI and committed data bundle 2025-11-03..2026-10-31"
 ```
 
 ### Task 6: App data loader and filter helpers
 
 **Files:**
 - Create: `app/loader.py`, `app/requirements.txt`
-- Test: `tests/test_loader.py`, fixture `bundle_dir(tmp_path) -> Path` in `tests/conftest.py` (runs the Task 2–5 pipeline on the fixtures with `min_stops=3`, `per_month=5`, `n_major=2` and `write_bundle` + `write_manifest`)
+- Test: `tests/test_loader.py`, fixture `bundle_dir(tmp_path, raw_month, raw_change, stations_ndjson) -> Path` in `tests/conftest.py` (runs the Task 2–5 pipeline on the fixtures, including `dq_daily` and `collector_runs`, with `min_stops=3`, `per_month=5`, `n_major=2` and `write_bundle` + `write_manifest`)
 
 **Interfaces:**
-- Produces: `TABLES: list[str]` (the 11 parquet table names), `CATEGORIES`, `DELAY_THRESHOLD = 6`, `WEEKDAY_LABELS = ["Mo","Di","Mi","Do","Fr","Sa","So"]`.
+- Produces: `TABLES: list[str]` (the 13 parquet table names), `CATEGORIES`, `DELAY_THRESHOLD = 6`, `WEEKDAY_LABELS = ["Mo","Di","Mi","Do","Fr","Sa","So"]`.
 - Produces: `is_browser() -> bool`; `processed_dir() -> Path`; `base_url() -> str` (browser only); `async def load_bundle(source: Path | None = None) -> dict[str, pd.DataFrame | dict]` (keys = TABLES plus `"manifest"`; `source=None` means auto: disk locally, pyfetch in the browser); `read_parquet_bytes(b: bytes) -> pd.DataFrame`.
 - Produces: `filter_frame(df: pd.DataFrame, months: list[str] | None, categories: list[str] | None) -> pd.DataFrame` (filters only on columns present); `add_ratios(df: pd.DataFrame) -> pd.DataFrame` (row-wise `mean_delay`, `share_delayed`, `share_canceled` from the measure columns, NaN when the denominator is 0, other columns such as `p50_delay` kept); `ratios(df: pd.DataFrame, by: list[str]) -> pd.DataFrame` (groupby-sum of the measure columns, then `add_ratios`); `kpis(df: pd.DataFrame) -> dict[str, float]` with keys `n_stops`, `n_valid`, `mean_delay`, `share_delayed`, `share_punctual` (= 1 − share_delayed), `share_canceled` (NaN-safe); `fmt_pct(x: float) -> str` → `"83,4 %"` or `"–"` for NaN; `fmt_min(x: float) -> str` → `"3,2 min"`.
 - `app/requirements.txt` content (Shinylive runtime packages): `pandas`, `duckdb`, `pyarrow`, `scikit-learn`, `plotly`.
@@ -460,7 +547,7 @@ from loader import TABLES, add_ratios, filter_frame, fmt_pct, kpis, load_bundle,
 def test_load_bundle_from_disk(bundle_dir):
     b = asyncio.run(load_bundle(source=bundle_dir))
     assert set(b) == set(TABLES) | {"manifest"}
-    assert b["manifest"]["months"] == ["2025-12"] and len(b["stations"]) == 3
+    assert b["manifest"]["months"] == ["2026-01"] and len(b["stations"]) == 3
 
 def test_filter_frame_ignores_missing_columns():
     df = pd.DataFrame({"month": ["2025-11", "2025-12"], "n_valid": [1, 2]})
@@ -509,7 +596,7 @@ git commit -m "feat(app): bundle loader for disk and browser, filter helpers"
 - Consumes: `loader` (Task 6).
 - Produces in `app/charts.py`: `CATEGORY_COLORS: dict[str, str]` (one colour per category), `DELAY_SCALE: list[str]` (sequential, light to dark red), `base_layout(fig: go.Figure, title: str | None = None) -> go.Figure` (German hover/axis fonts, margins, `template="plotly_white"`), `empty_figure(message: str = "Keine Daten für diese Auswahl") -> go.Figure`, `station_map(df: pd.DataFrame, color: str = "share_delayed", title: str = "") -> go.Figure` (`px.scatter_mapbox`, size `n_stops` with `size_max=18`, zoom 5, center lat 51.1 lon 10.4, hover `name`, `n_stops`, `mean_delay`, `share_delayed`).
 - Produces in `app/app.py`: `bundle = reactive.value(None)` filled once per session by `@reactive.effect async def _load()`; `@reactive.calc def tables()` = `req(bundle())`; `@reactive.calc def months_selected()` and `categories_selected()`; a helper `def figure_or_placeholder(df: pd.DataFrame, build: Callable[[pd.DataFrame], go.Figure]) -> go.Figure` returning `empty_figure()` when `df` is empty, or when a column `n_valid` is present and sums to 0.
-- Page: `ui.page_opts(title="Zugverspätungen explorieren", fillable=False, lang="de")`; sidebar `@render.ui def filters()` rendering `ui.input_selectize("months", "Monate", choices=months, selected=months, multiple=True)` and `ui.input_checkbox_group("categories", "Zugkategorie", choices=CATEGORIES, selected=CATEGORIES)` once the bundle is loaded, otherwise `ui.p("Lade Daten …")`; a `ui.p` note with the data period from `manifest`.
+- Page: `ui.page_opts(title="Zugverspätungen explorieren", fillable=False, lang="de")`; sidebar `@render.ui def filters()` rendering `ui.input_selectize("months", "Monate", choices=months, selected=months, multiple=True)` and `ui.input_checkbox_group("categories", "Zugkategorie", choices=CATEGORIES, selected=CATEGORIES[:3])` (Bus/SEV off by default, with the note "Bus/SEV: keine verlässlichen Verspätungsdaten") once the bundle is loaded, otherwise `ui.p("Lade Daten …")`; a `ui.p` note with the data period from `manifest`.
 - Überblick tab: three `ui.value_box` KPIs (Pünktlichkeit = `fmt_pct(share_punctual)`, Verspätung im Mittel/Median: mean from the filtered `agg_station_month_type`, median from the filtered `stops_sample`, Ausfallquote `fmt_pct(share_canceled)`), the map (`ratios(filtered agg_station_month_type, ["eva"])` merged with `stations[matched]`, colour selectable via `ui.input_radio_buttons("map_color", ..., {"share_delayed": "Anteil verspätet", "mean_delay": "Ø Verspätung"})`), and a `ui.markdown` intro (two sentences: question the app answers, data period, `verspätet` = ≥ 6 min).
 
 - [ ] **Step 1: Write the failing tests**
@@ -593,17 +680,21 @@ README gets: the link placeholder, what the online version is (same code, runs i
 
 - [ ] **Step 3: Create the public repository (Tobias) and enable Pages**
 
-Ask Tobias to run, from `D:\Projects\CSTAT`:
+Before the repository goes public:
+- Check that no tracked file contains the `.env` values. Compare in a script and print only file names, never the values.
+- Decided 2026-11-19: `notes.md`, `docs/CSTAT_Project.pdf`/`.pptx` and `docs/api-specs/` stay private. They are in `.gitignore` and were never committed; check with `git ls-files` that none of them is tracked.
+
+Then ask Tobias to run, from `/media/win/Projects/CSTAT`:
 
 ```bash
-"/c/Program Files/GitHub CLI/gh.exe" repo create zugverspaetung-eda --public --source . --push
+gh repo create zugverspaetung-eda --public --source . --push
 ```
 
-Then run: `"/c/Program Files/GitHub CLI/gh.exe" api --method POST repos/t-groessl/zugverspaetung-eda/pages -f build_type=workflow` and, if the push happened before Pages was enabled, `"/c/Program Files/GitHub CLI/gh.exe" workflow run pages.yml`.
+Then run: `gh api --method POST repos/t-groessl/zugverspaetung-eda/pages -f build_type=workflow` and, if the push happened before Pages was enabled, `gh workflow run pages.yml`.
 
 - [ ] **Step 4: Verify the deployment**
 
-Run: `"/c/Program Files/GitHub CLI/gh.exe" run watch --exit-status` (pick the latest run id from `gh run list`), then open `https://t-groessl.github.io/zugverspaetung-eda/` in the built-in browser.
+Run: `gh run watch --exit-status` (pick the latest run id from `gh run list`), then open `https://t-groessl.github.io/zugverspaetung-eda/` in the built-in browser.
 Expected: workflow green (build ≈ 1 min with the bundle, deploy ≈ 20 s), app loads, map renders, no console errors about `/data/` fetches.
 
 - [ ] **Step 5: Commit**
@@ -860,14 +951,21 @@ git commit -m "feat(app): Cluster tab with k-means, Ward and PCA"
 - Test: `tests/test_charts.py`
 
 **Interfaces:**
-- Consumes: `data_quality`, `stations`, `manifest`.
-- Produces in `app/charts.py`: `dq_bars(df: pd.DataFrame, value: str, title: str) -> go.Figure` (x `month`, bars; for `missing_hours` = `hours_expected − hours_with_data`).
-- Datenqualität tab: `render.data_frame` of `data_quality` with derived columns `missing_hours`, `share_canceled`, `share_replacement`, `share_no_plan`, `share_no_arrival` (formatted); three `dq_bars` (fehlende Stunden, Ausfallquote, Anteil ohne Planeintrag); a card "Bahnhöfe ohne Koordinaten" with `unmatched_stations` count and stop share from `manifest` and a list of the five largest unmatched stations from `stations`; a `ui.markdown` list of limitations in German (missing hours per the dataset notes; `hours_expected` is days × 24 on naive local timestamps, so the DST switch makes March show one hour short and October one hour doubled; cancelled stops carry no delay; no delay causes; departure vs arrival delay; origin stops without arrival; holidays by federal state of the station, nationwide only where the station is unmatched; sample vs aggregates).
+- Consumes: `data_quality`, `dq_daily`, `collector_runs`, `stations`, `manifest`.
+- Produces in `app/charts.py`: `dq_bars(df: pd.DataFrame, value: str, title: str) -> go.Figure` (x `month`, bars; used for `n_planless_hours`, the share columns and `missing_hours` = `hours_expected − hours_with_data`); `label_source_bars(df: pd.DataFrame) -> go.Figure` (per month, stacked shares of reported / stale forecast / plan copy among `n_arr_labels`); `collector_gaps(df: pd.DataFrame) -> go.Figure` (scatter of `gap_h` over `run_start`, points over 7 h highlighted, dashed line at 6 h); `bad_labels_daily(df: pd.DataFrame) -> go.Figure` (daily share of plan copies and stale forecasts).
+- Datenqualität tab, opening with the label story (it explains why some days look too punctual): `label_source_bars`, `collector_gaps` and `bad_labels_daily` with a short German reading under each (collector every ~6 h, feed keeps a stop ~6–7 h, longer gaps produce stale forecasts and copied plan times that read as 0; worse from July 2026; worst day 2026-08-28), and a card with the five worst days from `dq_daily`. Then `render.data_frame` of `data_quality` with derived columns `missing_hours`, `share_canceled`, `share_replacement`, `share_no_plan`, `share_no_arrival` (formatted); three `dq_bars` (Stunden ohne Fahrplandaten = `n_planless_hours`, Ausfallquote, Anteil ohne Planeintrag); a card "Bahnhöfe ohne Koordinaten" with `unmatched_stations` count and stop share from `manifest` and a list of the five largest unmatched stations from `stations`; a `ui.markdown` list of limitations in German (copied plan times and stale forecasts are excluded from delay figures, because in the raw data they make bad-gap days look too punctual; Bus/SEV has no reliable real-time data; rows without train type are dropped; missing hours per the dataset notes; `hours_expected` is days × 24 on naive local timestamps, so the DST switch makes March show one hour short and October one hour doubled; cancelled stops carry no delay; no delay causes; departure vs arrival delay; origin stops without arrival; holidays by federal state of the station, nationwide only where the station is unmatched; sample vs aggregates).
 - Über tab: `ui.markdown` with purpose, data source and licence lines (Deutsche Bahn via piebro/deutsche-bahn-data, CC BY 4.0; station coordinates db-stations 5.0.2, CC BY 4.0), method glossary (Cramér's V, η², IV/WoE, Mosaikplot, Parallelkoordinaten, k-Means, Ward, PCA: one sentence each), definitions (verspätet ≥ 6 min, Ankunftsverspätung, Ausfall), period from `manifest`, link to the repository and the hosted version, author and module line.
 
 - [ ] **Step 1: Write the failing chart test**
 
 ```python
+def test_label_charts():
+    from charts import collector_gaps, label_source_bars
+    dq = pd.DataFrame({"month": ["2026-10"], "n_arr_labels": [100], "n_plan_copy": [4], "n_stale": [4]})
+    assert len(label_source_bars(dq).data) == 3
+    runs = pd.DataFrame({"run_start": pd.to_datetime(["2026-10-01 00:00", "2026-10-01 06:00"]), "gap_h": [6.0, 11.7]})
+    assert collector_gaps(runs).data
+
 def test_dq_bars():
     from charts import dq_bars
     df = pd.DataFrame({"month": ["2026-01"], "hours_with_data": [700], "hours_expected": [744]})
@@ -881,7 +979,7 @@ Run: `uv run pytest tests/test_charts.py -v` → FAIL on import → implement �
 
 - [ ] **Step 3: Check in the browser and update the README status line**
 
-Expected: July 2026 shows the largest missing-hours bar; unmatched stations card shows 27 stations / 0.4 % (values from the manifest). README "Status" becomes a feature list with the tab names.
+Expected: July 2026 shows the largest bar for hours without plan data (102); October 2026 the lowest reported share (91.9 %); unmatched stations card shows 27 stations / 0.4 % (values from the manifest). README "Status" becomes a feature list with the tab names.
 
 - [ ] **Step 4: Commit**
 
@@ -903,7 +1001,7 @@ Every figure goes through `base_layout`; every tab has a one-sentence German int
 
 ```bash
 uv export --format requirements-txt --no-hashes --no-dev -o requirements.txt
-uv venv --seed --python 3.13 .venv-test && .venv-test/Scripts/python -m pip install -r requirements.txt && .venv-test/Scripts/python -m shiny run app/app.py --port 8001
+uv venv --seed --python 3.13 .venv-test && .venv-test/bin/python -m pip install -r requirements.txt && .venv-test/bin/python -m shiny run app/app.py --port 8001
 ```
 
 Expected: install succeeds without compiling anything, app serves on 8001 and loads the bundle (check one tab in the browser pane via a second launch entry or `curl -s localhost:8001 | grep -c explorieren`). Remove `.venv-test` afterwards and add it to `.gitignore`.
@@ -955,3 +1053,10 @@ git push
 - Spec coverage: §4 tables → Bundle schema (names refined; `agg_station_weekday` folded into `agg_major_hour_weekday_type`/`agg_hour_weekday_type`; `agg_line_kpi` added for the parallel coordinates); §6 tabs 1–8 → Tasks 7, 9, 10, 11, 12, 13, 15; §7 stack → Global Constraints; §8 M1 = Tasks 1–5, M2 = 6–9, M3 = 10–11, M4 = 12–13, M5 = 14, M6 = 16, M7 = 15; §12 risks → size check (Task 5), unmatched stations (Tasks 3, 13), install test on 3.13 (Task 14).
 - Refinements over the spec, from the data checks: delay metric is the computed arrival delay, not `delay_in_min`; train categories are four with Regionalverkehr as the default; line keys carry the destination; station source is db-stations `full.ndjson` with `additionalIds`. Holidays follow spec §7 (state-level via the station's federal state) with a nationwide flag for the daily chart.
 - Type consistency checked: `eva` string everywhere; measure column names identical in ETL (`MEASURES_SQL`), `ratios`, `kpis` and the chart inputs; `CATEGORIES` defined once in `etl.transform` and mirrored verbatim in `app.loader` (the app must not import `etl`).
+
+## Self-review notes (revision 2, 2026-11-19)
+
+- Source of the changes: notebooks 02 and 03 (executed outputs, cells named where used). Every new expected number in Tasks 2, 4, 5 and 13 is derived either from the fixture table in Task 1 or from those outputs.
+- Fixture walk-through: snapshot times are UTC, January is UTC+1, so every snapshot marked "after" lies after the change time it covers in Berlin time; row 7's snapshot (08:30 Berlin) lies before its change time (08:45), which makes it a stale forecast; row 3 is the only cancelled stop of its 4-stop ride, so T3, not T2.
+- Decisions taken here, open to Tobias's review: Bus/SEV stays a selectable category without delay figures (off by default); plan copies stay stops with an unknown delay rather than being deleted (notebook 03 §7); additional stops count as stops but not in route profiles.
+- Not changed: Pyodide/Shinylive pins and the optional Vorhersage tab (Task 15). A tree model in the browser would need a newer Shinylive than the pinned one; decide that only if Task 15 starts.
