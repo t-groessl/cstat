@@ -1,0 +1,33 @@
+[project]
+name = "zugverspaetung-eda"
+version = "0.1.0"
+description = "Shiny-App zur explorativen Analyse von Zugverspätungen der Deutschen Bahn (DSKIM1010, HS Stralsund)"
+readme = "README.md"
+requires-python = ">=3.11"
+# Runtime versions are pinned to what Shinylive 0.10.16 / Pyodide 0.27.7 ship,
+# so the local app and the browser build (GitHub Pages) behave identically.
+dependencies = [
+    "shiny>=1.9,<2",
+    "shinywidgets>=0.8,<0.9",
+    "plotly==5.23.0",
+    "pandas==2.2.3",
+    "duckdb==1.1.2",
+    "pyarrow==18.1.0",
+    "scikit-learn==1.6.1",
+    "ipykernel>=7.4.0",
+]
+
+[dependency-groups]
+# Only needed to (re)build data/processed from the raw parquet files
+# and to export the Shinylive site. Not installed by `pip install -r requirements.txt`.
+dev = [
+    "huggingface-hub>=0.30",
+    "holidays>=0.70",
+    "shinylive==0.8.13",
+    "matplotlib>=3.11.2",
+    "nbclient>=0.11.0",
+    "nbformat>=5.11.1",
+]
+
+[tool.uv]
+package = false

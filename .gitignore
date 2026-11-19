@@ -1,0 +1,26 @@
+# Raw data (multi-GB parquet files from Hugging Face) – never commit
+data/raw/*
+!data/raw/.gitkeep
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+# IDE
+.idea/
+.junie/
+.vscode/
+# OS
+Thumbs.db
+.DS_Store
+# DuckDB spill files from the notebooks
+data/tmp_duckdb/
+# API credentials
+.env
+
+# Private course material (kept local, not in the public repo)
+notes.md
+docs/CSTAT_Project.pdf
+docs/CSTAT_Project.pptx
+docs/api-specs/
