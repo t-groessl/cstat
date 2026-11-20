@@ -164,3 +164,26 @@ def stations_ndjson(tmp_path) -> Path:
         '"location":{"latitude":49.4456,"longitude":11.0823},"category":1,"federalState":"Bayern"}\n',
         encoding="utf-8")
     return path
+
+
+@pytest.fixture
+def bundle_dir(tmp_path, raw_month, raw_change, stations_ndjson) -> Path:
+    """The Task 2-5 pipeline on the fixtures, written as a bundle (min_stops=3, per_month=5, n_major=2)."""
+    import duckdb
+
+    from etl import aggregate as ag
+    from etl.build import assemble_tables, write_bundle, write_manifest
+    from etl.stations import build_stations, load_station_index
+    from etl.transform import build_interim, holiday_dates, holiday_table
+
+    interim_dir = tmp_path / "interim"
+    build_interim(raw_month, raw_change, interim_dir / "stops-2026-01.parquet", "2026-01", holiday_dates([2026]))
+    glob = (interim_dir / "stops-*.parquet").as_posix()
+    stations = build_stations(glob, load_station_index(stations_ndjson), n_major=2)
+    con = duckdb.connect()
+    ag.register(con, glob, stations, holiday_table([2026]))
+    tables = assemble_tables(con, stations, ["2026-01"], [raw_change], per_month=5, min_stops=3)
+    out = tmp_path / "processed"
+    sizes = write_bundle(tables, out)
+    write_manifest(out, ["2026-01"], 15, sizes, {k: len(v) for k, v in tables.items()}, {"count": 1, "stops": 4})
+    return out

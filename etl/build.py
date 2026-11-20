@@ -30,6 +30,26 @@ def month_range(first: str, last: str) -> list[str]:
     return months
 
 
+def assemble_tables(con, stations: pd.DataFrame, months: list[str], change_paths: list[Path],
+                    per_month: int = 50_000, min_stops: int = 6000) -> dict[str, pd.DataFrame]:
+    """The 13 bundle tables, from a connection prepared with aggregate.register."""
+    return {
+        "stops_sample": ag.stops_sample(con, months, per_month),
+        "agg_station_month_type": ag.agg_station_month_type(con),
+        "agg_station_hour": ag.agg_station_hour(con),
+        "agg_major_hour_weekday_type": ag.agg_major_hour_weekday_type(con),
+        "agg_hour_weekday_type": ag.agg_hour_weekday_type(con),
+        "agg_daily_type": ag.agg_daily_type(con),
+        "agg_line_route": ag.agg_line_route(con, min_stops),
+        "agg_line_kpi": ag.agg_line_kpi(con, min_stops),
+        "agg_station_kpi": ag.agg_station_kpi(con),
+        "stations": stations,
+        "data_quality": ag.data_quality(con, months),
+        "dq_daily": ag.dq_daily(con),
+        "collector_runs": collector_runs(change_paths),
+    }
+
+
 def write_bundle(tables: dict[str, pd.DataFrame], out_dir: Path) -> dict[str, int]:
     """Write each table as <name>.parquet (zstd, pyarrow) and return the bytes per file."""
     out_dir = Path(out_dir)
@@ -115,21 +135,7 @@ def main(argv: list[str] | None = None) -> int:
     con = connect(args.interim / "tmp")
     ag.register(con, files, stations, holiday_table(years))
 
-    tables = {
-        "stops_sample": ag.stops_sample(con, months, args.sample_per_month),
-        "agg_station_month_type": ag.agg_station_month_type(con),
-        "agg_station_hour": ag.agg_station_hour(con),
-        "agg_major_hour_weekday_type": ag.agg_major_hour_weekday_type(con),
-        "agg_hour_weekday_type": ag.agg_hour_weekday_type(con),
-        "agg_daily_type": ag.agg_daily_type(con),
-        "agg_line_route": ag.agg_line_route(con),
-        "agg_line_kpi": ag.agg_line_kpi(con),
-        "agg_station_kpi": ag.agg_station_kpi(con),
-        "stations": stations,
-        "data_quality": ag.data_quality(con, months),
-        "dq_daily": ag.dq_daily(con),
-        "collector_runs": collector_runs(list(changes.values())),
-    }
+    tables = assemble_tables(con, stations, months, list(changes.values()), args.sample_per_month)
     label_classes = dict(con.sql("select label_class, count(*) from interim group by 1 order by 1").fetchall())
     con.close()
 

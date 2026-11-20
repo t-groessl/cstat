@@ -1,0 +1,131 @@
+"""Bundle loading and filter helpers, shared by both run modes.
+
+Locally the bundle is read from data/processed; in the Shinylive build (Pyodide,
+sys.platform == "emscripten") the same files are fetched from the site's data/ folder.
+Only counts and sums are stored; ratios are computed here after filtering.
+"""
+import io
+import json
+import math
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+TABLES: list[str] = [
+    "stops_sample", "agg_station_month_type", "agg_station_hour", "agg_major_hour_weekday_type",
+    "agg_hour_weekday_type", "agg_daily_type", "agg_line_route", "agg_line_kpi", "agg_station_kpi",
+    "stations", "data_quality", "dq_daily", "collector_runs",
+]
+CATEGORIES = ["Fernverkehr", "Regionalverkehr", "S-Bahn", "Bus/SEV"]
+DELAY_THRESHOLD = 6  # minutes; a stop counts as "verspätet" from here on
+WEEKDAY_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+MEASURES = ["n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"]
+
+
+def is_browser() -> bool:
+    return sys.platform == "emscripten"
+
+
+def processed_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "data" / "processed"
+
+
+def base_url() -> str:
+    """Site root in the browser: everything before /shinylive/ in the worker's URL."""
+    import js  # only available in Pyodide
+
+    return str(js.location.href).split("/shinylive/")[0]
+
+
+def read_parquet_bytes(b: bytes) -> pd.DataFrame:
+    return pd.read_parquet(io.BytesIO(b))
+
+
+async def _fetch(url: str, name: str):
+    from pyodide.http import pyfetch  # only available in Pyodide
+
+    r = await pyfetch(url)
+    if r.status != 200:
+        raise RuntimeError(f"Datei {name} nicht gefunden ({r.status})")
+    return r
+
+
+async def load_bundle(source: Path | None = None) -> dict[str, pd.DataFrame | dict]:
+    """All bundle tables plus "manifest". source=None: disk locally, pyfetch in the browser."""
+    if source is None and is_browser():
+        base = base_url() + "/data/"
+        bundle: dict[str, pd.DataFrame | dict] = {}
+        for name in TABLES:
+            r = await _fetch(f"{base}{name}.parquet", f"{name}.parquet")
+            bundle[name] = read_parquet_bytes(await r.bytes())
+        r = await _fetch(base + "manifest.json", "manifest.json")
+        bundle["manifest"] = json.loads(await r.string())
+        return bundle
+    src = Path(source) if source is not None else processed_dir()
+    bundle = {name: pd.read_parquet(src / f"{name}.parquet") for name in TABLES}
+    bundle["manifest"] = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+    return bundle
+
+
+def filter_frame(df: pd.DataFrame, months: list[str] | None, categories: list[str] | None) -> pd.DataFrame:
+    """Filter on month and train_category, each only if the column exists and the filter is not None."""
+    mask = pd.Series(True, index=df.index)
+    if months is not None and "month" in df.columns:
+        mask &= df["month"].isin(months)
+    if categories is not None and "train_category" in df.columns:
+        mask &= df["train_category"].isin(categories)
+    return df[mask]
+
+
+def _div(num, den):
+    num = pd.to_numeric(num, errors="coerce").astype(float)
+    den = pd.to_numeric(den, errors="coerce").astype(float)
+    return num / den.where(den != 0)
+
+
+def add_ratios(df: pd.DataFrame) -> pd.DataFrame:
+    """Row-wise mean_delay, share_delayed, share_canceled (NaN when the denominator is 0)."""
+    out = df.copy()
+    out["mean_delay"] = _div(out["sum_delay"], out["n_valid"])
+    out["share_delayed"] = _div(out["n_delayed"], out["n_valid"])
+    out["share_canceled"] = _div(out["n_canceled"], out["n_stops"])
+    return out
+
+
+def ratios(df: pd.DataFrame, by: list[str]) -> pd.DataFrame:
+    """Sum the measure columns per group, then add the ratios."""
+    measures = [c for c in MEASURES if c in df.columns]
+    return add_ratios(df.groupby(by, as_index=False, observed=True)[measures].sum())
+
+
+def _safe(num: float, den: float) -> float:
+    return num / den if den else math.nan
+
+
+def kpis(df: pd.DataFrame) -> dict[str, float]:
+    """Headline numbers over all rows; NaN where nothing is valid."""
+    tot = {c: float(pd.to_numeric(df[c], errors="coerce").sum()) if c in df.columns else 0.0 for c in MEASURES}
+    share_delayed = _safe(tot["n_delayed"], tot["n_valid"])
+    return {
+        "n_stops": tot["n_stops"],
+        "n_valid": tot["n_valid"],
+        "mean_delay": _safe(tot["sum_delay"], tot["n_valid"]),
+        "share_delayed": share_delayed,
+        "share_punctual": 1 - share_delayed,
+        "share_canceled": _safe(tot["n_canceled"], tot["n_stops"]),
+    }
+
+
+def _bad(x) -> bool:
+    return x is None or (isinstance(x, float) and math.isnan(x))
+
+
+def fmt_pct(x: float) -> str:
+    """0.834 -> "83,4 %"; NaN -> "–"."""
+    return "–" if _bad(x) else f"{x * 100:.1f} %".replace(".", ",")
+
+
+def fmt_min(x: float) -> str:
+    """3.21 -> "3,2 min"; NaN -> "–"."""
+    return "–" if _bad(x) else f"{x:.1f} min".replace(".", ",")
