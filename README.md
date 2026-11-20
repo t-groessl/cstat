@@ -8,7 +8,7 @@ Datenquelle: [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn
 (Daten: Deutsche Bahn, CC BY 4.0; gespiegelt auf
 [Hugging Face](https://huggingface.co/datasets/piebro/deutsche-bahn-data)).
 
-> Status: Projekt aufgesetzt, Konzept in `docs/superpowers/specs/`. Noch keine App.
+> Status: Datenpaket gebaut (`data/processed/`), App in Arbeit.
 
 ## App starten (Nutzer:innen / Prüfer)
 
@@ -54,11 +54,15 @@ uv run python -m etl.schema data/raw/monthly_processed_data/data-2025-1[12].parq
 uv run python -m etl.schema --change data/raw/monthly_processed_data_change/data-2025-1[12].parquet data/raw/monthly_processed_data_change/data-2026-*.parquet
 ```
 
-Anschließend die Aggregate bauen (Skript folgt):
+Anschließend das Datenpaket bauen (ca. 5–10 Minuten, bis zu 20 GB RAM):
 
 ```bash
-uv run python etl/build.py
+uv run python -m etl.build --raw data/raw/monthly_processed_data --changes data/raw/monthly_processed_data_change --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10
 ```
+
+Der Lauf schreibt je Monat eine Zwischendatei nach `data/interim/` (gitignored; `--skip-interim` verwendet vorhandene
+wieder) und danach 13 Tabellen plus `manifest.json` nach `data/processed/`. Jeder Halt bekommt eine Qualitätsklasse
+für seine Verspätungsangabe (gemeldet, Plankopie, veraltete Prognose, …); nur gemeldete Werte zählen als Verspätung.
 
 ## Struktur
 

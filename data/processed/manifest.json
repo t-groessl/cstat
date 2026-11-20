@@ -1,0 +1,89 @@
+{
+  "built_at": "2026-11-20T10:07:45",
+  "months": [
+    "2025-11",
+    "2025-12",
+    "2026-01",
+    "2026-02",
+    "2026-03",
+    "2026-04",
+    "2026-05",
+    "2026-06",
+    "2026-07",
+    "2026-08",
+    "2026-09",
+    "2026-10"
+  ],
+  "rows_raw": 178615490,
+  "tables": {
+    "stops_sample": {
+      "rows": 600000,
+      "bytes": 15314745
+    },
+    "agg_station_month_type": {
+      "rows": 110420,
+      "bytes": 900054
+    },
+    "agg_station_hour": {
+      "rows": 120839,
+      "bytes": 1059498
+    },
+    "agg_major_hour_weekday_type": {
+      "rows": 30955,
+      "bytes": 240590
+    },
+    "agg_hour_weekday_type": {
+      "rows": 8064,
+      "bytes": 116254
+    },
+    "agg_daily_type": {
+      "rows": 1452,
+      "bytes": 33012
+    },
+    "agg_line_route": {
+      "rows": 60566,
+      "bytes": 736266
+    },
+    "agg_line_kpi": {
+      "rows": 3532,
+      "bytes": 136591
+    },
+    "agg_station_kpi": {
+      "rows": 5447,
+      "bytes": 178895
+    },
+    "stations": {
+      "rows": 5447,
+      "bytes": 199406
+    },
+    "data_quality": {
+      "rows": 12,
+      "bytes": 10806
+    },
+    "dq_daily": {
+      "rows": 363,
+      "bytes": 8039
+    },
+    "collector_runs": {
+      "rows": 1425,
+      "bytes": 31253
+    }
+  },
+  "unmatched_stations": {
+    "count": 32,
+    "stops": 619127
+  },
+  "label_classes": {
+    "K": 150406788,
+    "R1": 1415946,
+    "R2": 1578506,
+    "R3": 2052,
+    "T1": 4616440,
+    "T2": 3209251,
+    "T3": 3704601,
+    "T4": 12129122,
+    "T5": 1323318,
+    "T6": 30918,
+    "T7": 9108
+  }
+}
