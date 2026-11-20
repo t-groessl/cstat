@@ -37,9 +37,21 @@ Danach http://127.0.0.1:8000 im Browser öffnen.
 Die Rohdaten liegen als monatliche Parquet-Dateien `data-YYYY-MM.parquet` vor (2024-07 bis 2025-10: ~100 größte
 Bahnhöfe, ca. 60 MB/Monat;
 ab 2025-11: alle Bahnhöfe, ca. 350–380 MB/Monat; gesamt ca. 5,3 GB).
+Die App nutzt den Zeitraum 2025-11-03 bis 2026-10-31. Dafür werden je Monat zwei Dateien gebraucht:
+die Halte (`monthly_processed_data/`) und die Änderungs-Snapshots (`monthly_processed_data_change/`, zusammen ca.
+6,6 GB), aus denen die Qualität jeder Verspätungsangabe bestimmt wird. Dazu kommen die Bahnhofskoordinaten aus
+[db-stations](https://github.com/derhuerst/db-stations) 5.0.2.
 
 ```bash
-uv run --with huggingface-hub hf download piebro/deutsche-bahn-data --repo-type dataset --include "monthly_processed_data/data-2025-1[12].parquet" --include "monthly_processed_data/data-2026-*.parquet" --local-dir data/raw
+uv run hf download piebro/deutsche-bahn-data --repo-type dataset --include "monthly_processed_data/data-2025-1[12].parquet" --include "monthly_processed_data/data-2026-*.parquet" --include "monthly_processed_data_change/data-2025-1[12].parquet" --include "monthly_processed_data_change/data-2026-*.parquet" --local-dir data/raw
+curl -L -o data/raw/db-stations-full.ndjson https://unpkg.com/db-stations@5.0.2/full.ndjson
+```
+
+Spalten und Typen aller 24 Dateien prüfen:
+
+```bash
+uv run python -m etl.schema data/raw/monthly_processed_data/data-2025-1[12].parquet data/raw/monthly_processed_data/data-2026-*.parquet
+uv run python -m etl.schema --change data/raw/monthly_processed_data_change/data-2025-1[12].parquet data/raw/monthly_processed_data_change/data-2026-*.parquet
 ```
 
 Anschließend die Aggregate bauen (Skript folgt):
