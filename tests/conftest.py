@@ -151,3 +151,16 @@ def raw_change(tmp_path) -> Path:
     out = tmp_path / "monthly_processed_data_change"
     out.mkdir(exist_ok=True)
     return _write(snaps, CHANGE_SCHEMA, out / "data-2026-01.parquet")
+
+
+@pytest.fixture
+def stations_ndjson(tmp_path) -> Path:
+    """Two db-stations records: Ostkreuz (eva 08089028 only via additionalIds) and Nürnberg Hbf."""
+    path = tmp_path / "db-stations-full.ndjson"
+    path.write_text(
+        '{"id":"8011162","additionalIds":["8089028"],"name":"Ostkreuz",'
+        '"location":{"latitude":52.503037,"longitude":13.469105},"category":2,"federalState":"Berlin"}\n'
+        '{"id":"8000284","additionalIds":[],"name":"Nürnberg Hbf",'
+        '"location":{"latitude":49.4456,"longitude":11.0823},"category":1,"federalState":"Bayern"}\n',
+        encoding="utf-8")
+    return path
