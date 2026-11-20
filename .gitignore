@@ -16,6 +16,8 @@ Thumbs.db
 .DS_Store
 # DuckDB spill files from the notebooks
 data/tmp_duckdb/
+# Per-month interim files from the ETL
+data/interim/
 # API credentials
 .env
 
