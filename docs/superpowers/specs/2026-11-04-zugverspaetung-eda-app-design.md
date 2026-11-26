@@ -2,6 +2,8 @@
 
 Date: 2026-11-04 · Author: Claude (proposal for Tobias) · Status: **approved by Tobias on 2026-11-04**, with the defaults recorded in §9
 
+> **Amended 2026-11-26:** the start page is now a MapLibre map (`2026-11-26-map-first-design.md`). It replaces the Überblick tab in §6, the plotly map and "no custom JS" in §7, and parts of the table list in §4; that document wins where the two disagree.
+
 ## 1. Context
 
 **Course.** DSKIM1000 *Computergestützte Statistik* (Master Angewandte Data Science und KI, Hochschule Stralsund): 6 ECTS, 180 h, 9.75 % of the final grade. The graded deliverable belongs to sub-module **DSKIM1010 Explorative Datenanalyse und Visualisierung** (Prof. Dr. Gero Szepannek, 3 ECTS / 2 SWS). Exam form for the module: *Experimentelle Arbeit, 60 Stunden*. The Studienordnung lists the sub-module's content as: computer-based EDA with a statistics tool, multivariate descriptive measures (correlation, Cramér's V, Information Value), graphical analysis (histograms, boxplots, scatterplots, barplots, mosaic plots, parallel coordinates), basic unsupervised learning.
