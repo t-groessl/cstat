@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.12 (floor 3.11), uv, Shiny for Python 1.9 (Express), shinywidgets 0.8, plotly 5.23, pandas 2.2.3, DuckDB 1.1.2, pyarrow 18.1.0, scikit-learn 1.6.1 (scipy via sklearn); dev only: huggingface-hub, holidays, shinylive 0.8.13, pytest, httpx. GitHub Actions + GitHub Pages for the hosted build.
 
-**Spec:** `docs/superpowers/specs/2026-11-04-zugverspaetung-eda-app-design.md` (v1.0, approved 2026-11-04). Facts verified on the real October 2026 file on 2026-11-04 are recorded in "Data facts" below; where they refine the spec, this plan wins.
+**Spec:** `docs/superpowers/specs/2026-11-04-zugverspaetung-eda-app-design.md` (v1.0, approved 2026-11-04), amended by `docs/superpowers/specs/2026-11-26-map-first-design.md` (approved 2026-11-26; wins where they differ). Facts verified on the real October 2026 file on 2026-11-04 are recorded in "Data facts" below; where they refine the spec, this plan wins.
 
 **Revision 2 (2026-11-19).** Updated after notebooks 02 (full coverage) and 03 (label quality), which came after the first version:
 1. The window starts on 2025-11-03, and every row is taken only from the file of its planned month.
@@ -17,6 +17,8 @@
 4. Two new bundle tables (`dq_daily`, `collector_runs`) and new `data_quality` columns feed a richer Datenqualität tab.
 5. The test fixture moved to January 2026 and covers every label class.
 6. Commands are for Linux; the project lives at `/media/win/Projects/CSTAT`.
+
+**Revision 3 (2026-11-26).** Map-first start page (amendment spec). Tasks 1–6 are done and unchanged. Task 7 is now a throwaway MapLibre spike; Task 8 adds physical station ids, redefines large stations as DB category 1–2 and replaces `agg_station_hour` with `agg_station_hour_type`; Tasks 9–10 build the app shell and the MapLibre Karte tab (replacing the Überblick tab and the plotly map); the old Tasks 8–16 become Tasks 11–16 and 18–20; Task 17 adds the stretch table and map layer after the course tabs.
 
 Already done before Task 1: raw and change files for 2025-11..2026-10 and `db-stations-full.ndjson` are in `data/raw/`; the branch is `main`. Precondition: a baseline commit holding spec, plan and notebooks 01–03 (staged on 2026-11-19, waiting for 1Password signing). If `git log` is empty, stop and ask Tobias. Where the 2026-11-04 "Data facts" block disagrees with "Data facts (2026-11-05/06)", the newer block wins.
 
@@ -32,7 +34,9 @@ Already done before Task 1: raw and change files for 2025-11..2026-10 and `db-st
 - Which rows count: interim files keep every window row, but the `stops` view used by all aggregates drops `R1` (no train type, no planned time), which is only counted in `data_quality.n_untyped`. All other rows count in `n_stops`; only rows with `arr_delay` count in `n_valid`. So Bus/SEV stays a selectable category for stop and cancellation counts, with `n_valid = 0`, and its delay views show the placeholder. The sidebar's default category selection is the three rail categories.
 - Additional stops (`is_additional_stop`, numbered from 100) count as stops but never enter `agg_line_route`, `delay_gain` or any position-gap logic.
 - Keys: `eva` stays the raw 8-character string with leading zero (e.g. `08011160`) in every table; station names are labels, never keys. Train categories are exactly `Fernverkehr`, `Regionalverkehr`, `S-Bahn`, `Bus/SEV`; weekdays are ISO 1 (Mo) to 7 (So); months are strings `YYYY-MM`.
-- Charts: plotly figures returned by functions in `app/charts.py`, rendered with `shinywidgets.render_widget`; maps use `px.scatter_mapbox(..., mapbox_style="open-street-map")` (no token; `scatter_map` does not exist in plotly 5.23). One palette (`CATEGORY_COLORS`, `DELAY_SCALE`) for the whole app. Load the `dataviz` skill before writing `app/charts.py`.
+- Charts: plotly figures returned by functions in `app/charts.py`, rendered with `shinywidgets.render_widget`. One palette (`CATEGORY_COLORS`, `DELAY_SCALE`, `GAIN_SCALE`) and one font (`FONT_FAMILY`, Archivo) for the whole app. Load the `dataviz` skill before writing `app/charts.py`.
+- The Karte tab's map is the app's own component: `app/www/map.js` on MapLibre GL JS **4.7.1** (CDN or vendored per the Task 7 ruling), background `https://tiles.openfreemap.org/styles/positron` (no key; attribution shown by the map). Python talks to it only through `session.send_custom_message` (`map-stations`, `map-select`, `map-stretches`) and the input `map_station`. This is the only JavaScript in the app; the Cluster tab's small plotly map (`scatter_mapbox`, `scatter_map` does not exist in plotly 5.23) is the only other map.
+- Stations: `station_id` (db-stations id, or the EVA when unmatched) groups the EVAs of one physical station; the map and station views aggregate by it, all bundle tables stay keyed by `eva`. Large station (`is_major`) = db-stations category 1 or 2 (107 physical stations).
 - Data path rules for the two run modes: local = `Path(__file__).resolve().parent.parent / "data" / "processed"`; browser (`sys.platform == "emscripten"`) = `pyodide.http.pyfetch(base + "/data/<table>.parquet")` with `base = href.split("/shinylive/")[0]` from `js.location.href`. Nothing large may live inside `app/` (everything there is bundled into `app.json`).
 - UI text German, code, comments, commit messages and docs English. Attribution in the Über tab and README: data "Deutsche Bahn" via piebro/deutsche-bahn-data (CC BY 4.0); station coordinates db-stations 5.0.2 (DB Station&Service data, CC BY 4.0).
 - Branch `main` (the Pages workflow triggers on it). Commit after every task, no attribution lines in commit messages. Commits are SSH-signed through 1Password: if signing fails, stop and ask Tobias to unlock 1Password; never disable signing. Tobias creates the public GitHub repository himself (Claude cannot create public surfaces).
@@ -66,14 +70,15 @@ Measure columns, identical meaning everywhere: `n_stops` (all stops), `n_valid` 
 |---|---|---|
 | `stops_sample` | rows of the `stops` view (R1 excluded), 50,000 stops per month, deterministic (`order by hash(id)`): id, eva, station_name, train_type, train_category, line_key, route_pos, month, date, hour, weekday, is_holiday (state-level: holiday in the station's federal state, nationwide fallback for unmatched stations), arr_delay (Int16, nullable), dep_delay (Int16, nullable), delayed (bool, nullable), canceled, label_class (code), prev_dep_delay (Int16, nullable), is_major, station_category (Int8, nullable) | 600 k |
 | `agg_station_month_type` | eva, month, train_category + measures | ~250 k |
-| `agg_station_hour` | eva, hour + measures (all months, all categories) | ~127 k |
+| `agg_station_hour_type` | eva, hour, train_category + measures (all months); replaces `agg_station_hour` (Task 8) | 221 k |
 | `agg_major_hour_weekday_type` | eva (is_major only), hour, weekday, train_category + measures | ~67 k |
 | `agg_hour_weekday_type` | month, hour, weekday, train_category + measures | ~8 k |
 | `agg_daily_type` | date, month, weekday, is_holiday_national, train_category + measures | ~1.5 k |
 | `agg_line_route` | additional stops excluded; line_key, train_category, route_pos, station_name (mode), n_stops, n_valid, sum_delay, n_delayed, p50_delay, p90_delay; lines with ≥ 6,000 stops in the period | ~80 k |
 | `agg_line_kpi` | line_key, train_category, n_stops, n_valid, n_stations, sum_delay, n_delayed, n_canceled, p50_delay, p90_delay, delay_gain (mean arr_delay at the last position below 100 minus at position 2) | ~3 k |
 | `agg_station_kpi` | eva, name, is_major, category, n_stops, n_valid, sum_delay, n_delayed, n_canceled, p50_delay, p90_delay | ~5.3 k |
-| `stations` | eva, name, lat, lon, category (Int8), federal_state, n_stops, is_major, matched | ~5.3 k |
+| `stations` | eva, station_id (db-stations id as string, EVA when unmatched), name, lat, lon, category (Int8), federal_state, n_stops, is_major (category 1–2), matched | ~5.4 k |
+| `agg_stretch` | eva_a < eva_b (neighbouring stops of one `ride_key`, positions p−1 and p, both < 100), train_category, month, n_runs, n_gain, sum_gain (gain = `arr_delay` − `prev_dep_delay`); Task 17 | ~145 k |
 | `data_quality` | month, n_stops, n_stations, hours_with_data, hours_expected (window days of the month × 24, so November has 28 days), n_canceled, n_replacement, n_additional, n_no_plan, n_no_arrival, n_duplicate_ids, n_planless_hours (planned hours, counted on the `interim` view, in which more than half of the rows have `has_plan_record` false; notebook 02 §4 — this is what the dataset README calls lost hours), n_untyped (R1, from the interim files), n_arr_labels (rail stops whose arrival label class is K, T5, T6, T7, R2 or R3), n_plan_copy (R2), n_stale (T5) | 12 |
 | `dq_daily` | date, n_arr_labels, n_plan_copy, n_stale (rail categories only) | ~363 |
 | `collector_runs` | run_start, run_end (Berlin local), n_requests, gap_h (hours to the next run start, NULL for the last); a run is a cluster of snapshot times with no pause over 30 min (notebook 03 §2) | ~1.5 k |
@@ -88,6 +93,12 @@ Measure columns, identical meaning everywhere: `n_stops` (all stops), `n_valid` 
 5. A sidebar filter combination with zero valid stops (e.g. Fernverkehr at a small station) must render the placeholder "Keine Daten für diese Auswahl", never a traceback or a division by zero → Task 6 (`test_kpis_on_empty_frame`) and Task 7 (placeholder helper used by every render).
 6. `prev_dep_delay` must come from the same day's ride, from position − 1 exactly, and only from a reported departure → Task 2 (`test_prev_dep_delay_uses_day_ride_and_reported_departure`).
 7. Rows planned outside the file month or before 2025-11-03 must not reach the interim file; the label-class totals over the window must equal notebook 03 → Task 2 (`test_window_and_boundary_rows`) and Task 5 Step 6.
+
+8. Hour slider with a month filter: the hourly values cover the whole year, so the map must say so ("Stundenwerte: ganzes Jahr") whenever an hour is shown and months are filtered → Task 10 Step 5 check 3 (payload flag `months_filtered`).
+9. Small stations and rare hours must not be coloured like solid results: values from fewer than 20 valid stops become `None` and draw grey → Task 9 (`test_points_merge_evas_and_drop_unplaceable`, `test_hours_complete_and_payload_json`).
+10. A station with several EVAs (Hamburg Hbf) must appear once with summed measures, and EVAs without coordinates must not break the map → Task 9 (`test_points_merge_evas_and_drop_unplaceable`), Task 17 (`test_stretch_payload_pools_and_filters`).
+11. No internet in the local run: the map shows a notice and still draws stations; the rest of the app works → Task 10 Step 5 check 6.
+12. Stretch gain must come only from reported delays at both ends; plan copies, stale forecasts, cancellations, additional stops and position gaps never create a gain → Task 17 (`test_stretch_gain_from_reported_values`).
 
 ---
 
@@ -586,38 +597,159 @@ git add app/loader.py app/requirements.txt tests/test_loader.py tests/conftest.p
 git commit -m "feat(app): bundle loader for disk and browser, filter helpers"
 ```
 
-### Task 7: App skeleton, global filters, Überblick tab
+### Task 7: MapLibre spike (throwaway)
+
+Not committed except the ledger rulings. Answers what the map component needs before Tasks 9–10 build on it (design §7 "Spike first").
 
 **Files:**
-- Create: `app/app.py`, `app/charts.py`, `app/www/style.css`
-- Test: `tests/test_app.py`, `tests/test_charts.py`
+- Create (scratchpad only): `<scratchpad>/spike-map/app.py`, `<scratchpad>/spike-map/www/map.js`, `<scratchpad>/spike-map/stations.json`
+- Modify: `.superpowers/sdd/2026-11-04-zugverspaetung-eda-app/progress.md` (rulings)
 
 **Interfaces:**
-- Consumes: `loader` (Task 6).
-- Produces in `app/charts.py`: `CATEGORY_COLORS: dict[str, str]` (one colour per category), `DELAY_SCALE: list[str]` (sequential, light to dark red), `base_layout(fig: go.Figure, title: str | None = None) -> go.Figure` (German hover/axis fonts, margins, `template="plotly_white"`), `empty_figure(message: str = "Keine Daten für diese Auswahl") -> go.Figure`, `station_map(df: pd.DataFrame, color: str = "share_delayed", title: str = "") -> go.Figure` (`px.scatter_mapbox`, size `n_stops` with `size_max=18`, zoom 5, center lat 51.1 lon 10.4, hover `name`, `n_stops`, `mean_delay`, `share_delayed`).
-- Produces in `app/app.py`: `bundle = reactive.value(None)` filled once per session by `@reactive.effect async def _load()`; `@reactive.calc def tables()` = `req(bundle())`; `@reactive.calc def months_selected()` and `categories_selected()`; a helper `def figure_or_placeholder(df: pd.DataFrame, build: Callable[[pd.DataFrame], go.Figure]) -> go.Figure` returning `empty_figure()` when `df` is empty, or when a column `n_valid` is present and sums to 0.
-- Page: `ui.page_opts(title="Zugverspätungen explorieren", fillable=False, lang="de")`; sidebar `@render.ui def filters()` rendering `ui.input_selectize("months", "Monate", choices=months, selected=months, multiple=True)` and `ui.input_checkbox_group("categories", "Zugkategorie", choices=CATEGORIES, selected=CATEGORIES[:3])` (Bus/SEV off by default, with the note "Bus/SEV: keine verlässlichen Verspätungsdaten") once the bundle is loaded, otherwise `ui.p("Lade Daten …")`; a `ui.p` note with the data period from `manifest`.
-- Überblick tab: three `ui.value_box` KPIs (Pünktlichkeit = `fmt_pct(share_punctual)`, Verspätung im Mittel/Median: mean from the filtered `agg_station_month_type`, median from the filtered `stops_sample`, Ausfallquote `fmt_pct(share_canceled)`), the map (`ratios(filtered agg_station_month_type, ["eva"])` merged with `stations[matched]`, colour selectable via `ui.input_radio_buttons("map_color", ..., {"share_delayed": "Anteil verspätet", "mean_delay": "Ø Verspätung"})`), and a `ui.markdown` intro (two sentences: question the app answers, data period, `verspätet` = ≥ 6 min).
+- Produces (as ledger rulings, read by Tasks 9–10): `MapLibre delivery` = `cdn` (`https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js` + `.css`) or `vendored` (`app/www/maplibre-gl.js` + `.css`); `Filter control` = `popover` (`ui.popover` inside `ui.nav_control()`) or the fallback the spike found working; payload timings for 5,368 stations.
+
+- [ ] **Step 1: Build the minimal spike app**
+
+Shiny Express, `page_opts(title="Spike", fillable=True, id="tabs")`, two `ui.nav_panel`s. Panel "Karte" holds `ui.div(id="map", style="height: 80vh")`. MapLibre 4.7.1 from unpkg in `ui.head_content`; `map.js` included with `ui.include_js`. Python reads `stations.json` (eva, name, lon, lat, n_stops from the real `stations` table, matched rows) and calls `await session.send_custom_message("map-stations", payload)` from a `@reactive.effect`. `map.js` buffers the payload until the map's `load` event, draws circles on the OpenFreeMap `positron` style and calls `Shiny.setInputValue("map_station", eva, {priority: "event"})` on click. A `@render.text` shows the last clicked station and the value of `input.cats()`. A `ui.nav_control()` holds `ui.popover(ui.input_action_button("f", "Filter"), ui.input_checkbox_group("cats", "Zugkategorie", ["A", "B", "C"], selected=["A", "B"]))`. `map.js` logs `console.time`/`timeEnd` around `setData`.
+
+- [ ] **Step 2: Check the local run**
+
+Run: `uv run shiny run <scratchpad>/spike-map/app.py --port 8010` (in the background), then the Playwright browser tool at 1440×900 (the built-in pane has no WebGL).
+Expected: tiles and ~5,400 points render; clicking a point updates the text; note what `input.cats()` returns **before** the popover was opened (`('A', 'B')` or `None`) and after.
+
+- [ ] **Step 3: Check the Shinylive export**
+
+Run: `uv run shinylive export <scratchpad>/spike-map <scratchpad>/spike-site && uv run python -m http.server 8011 -d <scratchpad>/spike-site` (background), open it with the Playwright tool.
+Expected: same three observations as Step 2; read the `setData` timing from the console.
+
+- [ ] **Step 4: Try the vendored library**
+
+Download `maplibre-gl.js` and `maplibre-gl.css` 4.7.1 from unpkg into the spike's `www/`, load them by relative path, repeat Steps 2–3, and note the size of the exported `app.json`. With the network blocked for `tiles.openfreemap.org` (Playwright route), check that points still draw on a background-only style.
+
+- [ ] **Step 5: Record the rulings**
+
+Rule: `vendored` if it works in both modes and grows `app.json` by less than 2 MB (the local run then shows stations offline), else `cdn`. Filter control: `popover` if inputs inside it work in both modes; the app treats a `None` input as the default anyway (Task 9). If custom messages or the click input fail in Shinylive, stop and ask Tobias (fallback is the plotly map, design §4). Append to the ledger, e.g. `Task 7: Ruling: MapLibre delivery = vendored — works local + Shinylive, app.json +0.9 MB — cost if wrong: offline local run shows no map`. Stop both servers.
+
+### Task 8: Physical stations, large stations by category, hourly table per type
+
+**Files:**
+- Modify: `etl/stations.py`, `etl/aggregate.py`, `etl/build.py`, `app/loader.py`, `tests/conftest.py` (drop `n_major`), `README.md` (only if it names `agg_station_hour`)
+- Test: `tests/test_stations.py`, `tests/test_aggregate.py`
+- Rebuild: `data/processed/`
+
+**Interfaces:**
+- `load_station_index(ndjson_path) -> pd.DataFrame` gains column `station_id: str` (the record's `id`, for both id and additionalId keys).
+- `build_stations(interim_glob: str, index: pd.DataFrame) -> pd.DataFrame` (no `n_major`): columns eva, station_id, name, lat, lon, category, federal_state, n_stops, is_major, matched. `station_id` = index `station_id`, or the EVA itself when unmatched. `is_major = category in (1, 2)`, False when unmatched.
+- `agg_station_hour_type(con) -> pd.DataFrame`: eva, hour, train_category + measures, from `stops`. `agg_station_hour` is removed.
+- `assemble_tables` and `app/loader.TABLES` name `agg_station_hour_type` instead of `agg_station_hour`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_stations.py: add to test_index_has_additional_ids
+    assert idx.set_index("eva_key").loc[8089028, "station_id"] == "8011162"
+
+# tests/test_stations.py: test_eva_join_uses_id_and_additional_ids, build_stations without n_major; replace the is_major line with
+    assert by.loc["08089028", "station_id"] == "8011162" and by.loc["08099999", "station_id"] == "08099999"
+    assert by.loc["08000284", "is_major"] and by.loc["08089028", "is_major"] and not by.loc["08099999", "is_major"]
+    assert st.eva.str.len().eq(8).all()
+```
+
+```python
+# tests/test_aggregate.py (fixture `con`: build_stations without n_major)
+def test_station_hour_type(con):
+    df = ag.agg_station_hour_type(con)
+    assert set(df.columns) == {"eva", "hour", "train_category", "n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"}
+    assert df.n_stops.sum() == 12
+    row = df.set_index(["eva", "hour", "train_category"]).loc[("08000284", 8, "Regionalverkehr")]
+    assert row.n_stops == 2 and row.n_valid == 1 and row.sum_delay == 10
+```
+
+Remove the `agg_station_hour` assertion from `test_every_table_has_bundle_columns`.
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/test_stations.py tests/test_aggregate.py -v`
+Expected: FAIL (`KeyError: 'station_id'`, `AttributeError: ... agg_station_hour_type`, `TypeError` on `n_major` once the tests drop it).
+
+- [ ] **Step 3: Implement the three changes and update `assemble_tables`, `TABLES` and the `bundle_dir` fixture**
+
+- [ ] **Step 4: Run the whole suite**
+
+Run: `uv run pytest -q`
+Expected: all pass.
+
+- [ ] **Step 5: Rebuild the bundle from the existing interim files**
+
+Run: `uv run python -m etl.build --raw data/raw/monthly_processed_data --changes data/raw/monthly_processed_data_change --stations data/raw/db-stations-full.ndjson --interim data/interim --out data/processed --months 2025-11 2026-10 --skip-interim`, then delete the stale `data/processed/agg_station_hour.parquet` if the build left it.
+Expected: `agg_station_hour_type` 220,821 rows (~2 MB); `stations.station_id` has 5,368 distinct values among matched rows (5,400 including the 32 unmatched EVAs); distinct `station_id` with `is_major` = 107; manifest label-class totals unchanged (178,426,050); size check passes.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add etl/ app/loader.py tests/ data/processed/ README.md
+git commit -m "feat(etl): physical station ids, large stations by DB category, hourly table per type"
+```
+
+### Task 9: App shell, look, global filters, map data
+
+**Files:**
+- Create: `app/app.py`, `app/charts.py`, `app/mapdata.py`, `app/www/style.css`
+- Test: `tests/test_charts.py`, `tests/test_mapdata.py`, `tests/test_app.py`
+
+**Interfaces:**
+- Consumes: `loader` (Task 6), the Task 7 rulings, the Task 8 tables.
+- Produces in `app/charts.py`: `CATEGORY_COLORS: dict[str, str]` (the four categories), `DELAY_SCALE: list[str]` (5 colours, light yellow → dark red), `GAIN_SCALE: list[str]` (5 colours, blue → neutral grey → dark red), `FONT_FAMILY = "Archivo, system-ui, sans-serif"`, `base_layout(fig: go.Figure, title: str | None = None) -> go.Figure` (`template="plotly_white"`, `FONT_FAMILY`, German separators `separators=",."`), `empty_figure(message: str = "Keine Daten für diese Auswahl") -> go.Figure`. Load the `dataviz` skill before fixing the colour values; start from the mockup's `#f8e6a6 #f2b553 #e2742c #bf3f1f #761616` (delay) and `#2f7f9e #9cc2d0 #c9ced4 #e8875a #8e1b1b` (gain).
+- Produces in `app/mapdata.py` (pure pandas, no Shiny import): `MIN_VALID = 20`; `physical_stations(stations: pd.DataFrame) -> pd.DataFrame` (one row per `station_id` with coordinates: `name` of its EVA with the most `n_stops`, `lat`, `lon`, `is_major` = any); `station_points(stations, month_type: pd.DataFrame) -> pd.DataFrame` (month_type already filtered; columns station_id, name, lat, lon, is_major, the five measures, `mean_delay`, `share_delayed`, `share_canceled`; delay ratios NaN when `n_valid < MIN_VALID`, `share_canceled` NaN when `n_stops < MIN_VALID`; stations without stops in the frame dropped); `station_hours(stations, hour_type: pd.DataFrame) -> pd.DataFrame` (station_id × hour 0–23 complete for every station present in `hour_type`, summed over categories, same measures and NaN rule); `stations_payload(points, hours, months_filtered: bool) -> dict` with lists `id`, `name`, `lon`, `lat`, `major`, `n`, `nd` (n_delayed), `share`, `mean`, `canc`, and per station 24-value lists `h_share`, `h_mean`, `h_canc`, `h_n`, plus `months_filtered`; order = `points` order (`n_stops` descending); a station missing in `hours` gets 24 `None`; NaN becomes `None`; everything `json.dumps`-able.
+- Produces in `app/app.py`: `ui.page_opts(title="Zugverspätungen explorieren", fillable=True, lang="de", id="tabs")`; panels in order Karte, Zeitmuster, Bahnhöfe & Linien, Zusammenhänge, Cluster, Datenqualität, Über (all but Karte hold `ui.p("Folgt.")`; Karte holds `ui.div(id="map-stage")` for Task 10); `ui.nav_spacer()` then the filter control from the Task 7 ruling with `ui.input_selectize("months", "Monate", choices=[], multiple=True)` (filled by `ui.update_selectize` once the bundle is loaded, all months selected) and `ui.input_checkbox_group("categories", "Zugkategorie", CATEGORIES, selected=CATEGORIES[:3])` plus the note "Bus/SEV: keine verlässlichen Verspätungsdaten" and the period from `manifest`; `bundle = reactive.value(None)` filled by `@reactive.effect async def _load()`; `tables()` = `req(bundle())`; `months_selected()` returns all bundle months when the input is `None` or empty-before-load, else the input; `categories_selected()` returns `CATEGORIES[:3]` when the input is `None`; `figure_or_placeholder(df, build)` as in the v1.0 plan (empty frame or `n_valid` sum 0 → `empty_figure()`). Head: Google Fonts link for Archivo (`wdth,wght@62..125,300..800`), `ui.include_css(.../www/style.css)`.
+- `app/www/style.css`: tokens from the mockup (`--ink #1d2733`, `--ink-2 #4d5866`, `--ink-3 #8691a0`, `--paper #fff`, `--ballast #eef0f2`, `--rule #d8dde3`), Archivo for body, `font-variant-numeric: tabular-nums` and narrow width for figures, navbar styling. No DB red, no DB logo or typeface.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_charts.py
-import pandas as pd
-import plotly.graph_objects as go
-from charts import CATEGORY_COLORS, empty_figure, station_map
+from charts import CATEGORY_COLORS, DELAY_SCALE, GAIN_SCALE, base_layout, empty_figure
 from loader import CATEGORIES
+import plotly.graph_objects as go
 
-def test_category_colors_cover_all_categories():
-    assert set(CATEGORY_COLORS) == set(CATEGORIES)
+def test_palette():
+    assert set(CATEGORY_COLORS) == set(CATEGORIES) and len(DELAY_SCALE) == 5 and len(GAIN_SCALE) == 5
 
-def test_station_map_builds_figure():
-    df = pd.DataFrame({"name": ["A"], "lat": [52.5], "lon": [13.4], "n_stops": [10], "n_valid": [8], "mean_delay": [2.0], "share_delayed": [0.1]})
-    fig = station_map(df)
-    assert isinstance(fig, go.Figure) and fig.layout.mapbox.style == "open-street-map"
-
-def test_empty_figure_has_message():
+def test_layout_helpers():
     assert "Keine Daten" in empty_figure().layout.annotations[0].text
+    assert "Archivo" in base_layout(go.Figure()).layout.font.family
+```
+
+```python
+# tests/test_mapdata.py
+import json, math
+import pandas as pd
+from mapdata import MIN_VALID, physical_stations, station_hours, station_points, stations_payload
+
+ST = pd.DataFrame({
+    "eva": ["08000001", "08000002", "08000003", "08099999"],
+    "station_id": ["8000001", "8000001", "8000003", "08099999"],
+    "name": ["Hbf", "Hbf (S)", "Dorf", "Unbekannt"],
+    "lat": [50.0, 50.0, 51.0, None], "lon": [8.0, 8.0, 9.0, None],
+    "is_major": [True, True, False, False], "n_stops": [900, 100, 10, 50]})
+MEAS = dict(n_stops=[60, 40, 10, 50], n_valid=[30, 20, 10, 40], sum_delay=[90, 20, 5, 40], n_delayed=[6, 4, 1, 8], n_canceled=[3, 1, 0, 0])
+MT = pd.DataFrame({"eva": ST.eva, "month": "2026-01", "train_category": "Regionalverkehr", **MEAS})
+
+def test_points_merge_evas_and_drop_unplaceable():
+    p = station_points(ST, MT).set_index("station_id")
+    assert list(p.index) == ["8000001", "8000003"]
+    assert p.loc["8000001", "n_stops"] == 100 and p.loc["8000001", "name"] == "Hbf"
+    assert p.loc["8000001", "mean_delay"] == 110 / 50
+    assert math.isnan(p.loc["8000003", "share_delayed"])  # n_valid 10 < MIN_VALID
+
+def test_hours_complete_and_payload_json():
+    hrs = pd.DataFrame({"eva": ["08000001"], "hour": [17], "train_category": ["Regionalverkehr"], **{k: [v[0]] for k, v in MEAS.items()}})
+    h = station_hours(ST, hrs)
+    assert len(h[h.station_id == "8000001"]) == 24
+    pl = stations_payload(station_points(ST, MT), h, months_filtered=False)
+    assert pl["id"] == ["8000001", "8000003"] and len(pl["h_share"][0]) == 24
+    assert pl["h_share"][0][17] == 0.2 and pl["h_share"][0][3] is None and pl["share"][1] is None
+    json.dumps(pl)
 ```
 
 ```python
@@ -630,49 +762,111 @@ def test_app_serves_index():
     app = wrap_express_app(Path("app/app.py"))
     with TestClient(app) as client:
         r = client.get("/")
-    assert r.status_code == 200 and "Zugverspätungen explorieren" in r.text
+    assert r.status_code == 200 and "Zugverspätungen explorieren" in r.text and "Karte" in r.text
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `uv run pytest tests/test_charts.py tests/test_app.py -v`
-Expected: FAIL with `ModuleNotFoundError` for `charts` and `FileNotFoundError`/import error for `app/app.py`.
+Run: `uv run pytest tests/test_charts.py tests/test_mapdata.py tests/test_app.py -v`
+Expected: FAIL with `ModuleNotFoundError` for `charts`, `mapdata` and the missing `app/app.py`.
 
-- [ ] **Step 3: Implement `app/charts.py` (constants, base_layout, empty_figure, station_map), `app/www/style.css` (value-box and sidebar spacing only), `app/app.py` (skeleton with the sidebar, the Überblick tab and empty `ui.nav_panel` placeholders for the other tabs, each containing `ui.p("Folgt.")`)**
+- [ ] **Step 3: Implement `app/charts.py`, `app/mapdata.py`, `app/www/style.css`, `app/app.py`**
 
-Load the `dataviz` skill before choosing the palette values. Include the CSS with `ui.include_css(Path(__file__).parent / "www" / "style.css")`.
+- [ ] **Step 4: Run the whole suite**
 
-- [ ] **Step 4: Run tests to verify they pass**
+Run: `uv run pytest -q`
+Expected: all pass.
 
-Run: `uv run pytest -v`
-Expected: all tests pass (Tasks 1–7).
+- [ ] **Step 5: Run the app locally**
 
-- [ ] **Step 5: Run the app locally and check it in the built-in browser**
-
-Create `.claude/launch.json` with `{"version":"0.0.1","configurations":[{"name":"app","runtimeExecutable":"uv","runtimeArgs":["run","shiny","run","app/app.py","--port","8000"],"port":8000}]}` (gitignore `.claude/`). Start it with `preview_start` name `app`.
-Expected: sidebar shows the 12 months and 4 categories, three KPI boxes show numbers (Pünktlichkeit roughly 80–85 %), the map shows ~5,000 points over Germany; deselecting all months shows the placeholder, not an error.
+Create `.claude/launch.json` with `{"version":"0.0.1","configurations":[{"name":"app","runtimeExecutable":"uv","runtimeArgs":["run","shiny","run","app/app.py","--port","8000"],"port":8000}]}` (gitignore `.claude/`) and open it with `preview_start` name `app`.
+Expected: seven tabs in the stated order, Archivo font, the filter control lists 12 months after loading and the four categories with Bus/SEV unticked; no traceback in `preview_logs`.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add app/app.py app/charts.py app/www/style.css tests/test_app.py tests/test_charts.py .gitignore
-git commit -m "feat(app): skeleton with global filters and Überblick tab"
+git add app/app.py app/charts.py app/mapdata.py app/www/style.css tests/test_charts.py tests/test_mapdata.py tests/test_app.py .gitignore
+git commit -m "feat(app): app shell with global filters, look and map data payloads"
 ```
 
-### Task 8: GitHub Pages workflow and public repository
+### Task 10: Map component and Karte tab
+
+**Files:**
+- Create: `app/www/map.js` (and `app/www/maplibre-gl.js`, `app/www/maplibre-gl.css` if Task 7 ruled `vendored`)
+- Modify: `app/app.py`, `app/www/style.css`, `app/mapdata.py`
+- Test: `tests/test_mapdata.py`, `tests/test_app.py`
+
+**Interfaces:**
+- Consumes: `station_points`, `station_hours`, `stations_payload` (Task 9), `kpis`, `fmt_pct`, `fmt_min` (Task 6), `DELAY_SCALE`.
+- Produces in `app/mapdata.py`: `card_data(station_id: str, points: pd.DataFrame, hours: pd.DataFrame) -> dict | None` with keys `name`, `n_stops`, `is_major`, `share`, `mean`, `canc`, `bars` (24 values of `share_delayed` per hour, `None` where NaN); `None` for an unknown id.
+- `map.js` is included with `ui.include_js(Path(__file__).parent / "www" / "map.js", method="inline")`.
+- JavaScript contract (`map.js`): `Shiny.addCustomMessageHandler("map-stations", payload)` (buffered until the map's `load`); clicks set `Shiny.setInputValue("map_station", station_id, {priority: "event"})`; `Shiny.addCustomMessageHandler("map-select", {id})` highlights or clears (`id: null`) the selected station. Layer toggles, colour choice, scope, density weighting, hour slider and play run in JavaScript only; the view (center/zoom) never resets on new payloads.
+- Produces in `app/app.py`: `selected_station = reactive.value(None)` (set from `input.map_station`, cleared by `input.close_card`), `profile_station = reactive.value(None)` (set by `input.open_profile`, read by Task 13), an effect sending `stations_payload` whenever `tables()`, `months_selected()` or `categories_selected()` change.
+- Page (design §6, layout A): the map fills the Karte panel; floating panels: layers top left (Bahnhöfe with "Große Bahnhöfe | Alle", Strecken disabled until Task 17, Dichte with weight "Verkehr | Verspätungs-Hotspots", colour select "Anteil verspätet (ab 6 min) | Durchschnittliche Verspätung | Anteil ausgefallen" with legend), KPIs bottom left (Pünktlichkeit, Verspätung im Mittel, ausgefallen, period line "… Halte ab 6 min gelten als verspätet"), hour bar bottom centre (▶, slider 0–23, clock, toggle "Nach Stunde"/"Ganzer Tag", note "Stundenwerte: ganzes Jahr" shown when an hour is active and `months_filtered`), station card right (`@render.ui`, empty state "Klicke auf einen Bahnhof, um sein Profil zu sehen.", close button `close_card`, 24 bars coloured with `DELAY_SCALE`, `ui.input_action_button("open_profile", "Ganzes Profil öffnen")` which also calls `ui.update_navs("tabs", selected="Bahnhöfe & Linien")`).
+- Map values (design §6, mockup): style `https://tiles.openfreemap.org/styles/positron`, place names `coalesce(name:de, name)`, railway layers from zoom 7 in `#6a737e` with width 0.6→1.4→3 at zoom 7/10/14; center `[10.45, 51.2]`, zoom 5.55, min 4.5, max 16; circle radius `max(1.6, 0.011·√n)` at z5, `max(3, 0.03·√n)` at z9, `max(6, 0.06·√n)` at z13; fixed colour stops share `[0.05, 0.12, 0.2, 0.3, 0.45]`, mean `[1, 2.5, 4, 6, 9]`, cancelled `[0.01, 0.03, 0.05, 0.08, 0.15]` on `DELAY_SCALE`; `None` → `#c3c9d0` with tooltip "zu wenige Daten"; labels for large stations from zoom 6.3; all stations from zoom 8 in "Große" mode; play steps 700 ms; density weight `√n` or `√nd`.
+- Offline: if `window.maplibregl` is missing, the stage shows "Karte nicht verfügbar (keine Internetverbindung)"; if the style fails to load, the map switches to a background-only style (`#eef0f2`) and shows "Hintergrundkarte nicht erreichbar" while stations still draw.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_mapdata.py
+from mapdata import card_data
+
+def test_card_data():
+    pts, h = station_points(ST, MT), station_hours(ST, MT.assign(hour=8))
+    c = card_data("8000001", pts, h)
+    assert c["name"] == "Hbf" and c["n_stops"] == 100 and len(c["bars"]) == 24 and c["bars"][8] == 0.2
+    assert card_data("nope", pts, h) is None
+```
+
+```python
+# tests/test_app.py: extend test_app_serves_index
+    assert 'id="map"' in r.text and "map-stations" in r.text  # map.js inlined: ui.include_js(..., method="inline")
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/test_mapdata.py tests/test_app.py -v`
+Expected: FAIL (`ImportError: card_data`, missing `id="map"`).
+
+- [ ] **Step 3: Implement `card_data`, `map.js`, the Karte panel and its CSS**
+
+- [ ] **Step 4: Run the whole suite**
+
+Run: `uv run pytest -q`
+Expected: all pass.
+
+- [ ] **Step 5: Check the map with the Playwright browser tool (1440×900; the built-in pane has no WebGL)**
+
+Expected, with screenshots kept under `.superpowers/brainstorm/shots/` (gitignored):
+1. Germany with ~107 large stations; zoom to 9 near Köln shows all stations and the grey tracks.
+2. Clicking Köln Hbf fills the card; "Ganzes Profil öffnen" switches to Bahnhöfe & Linien.
+3. "Nach Stunde" at 17:00 changes colours; with one month selected in the filter, the note "Stundenwerte: ganzes Jahr" is visible; ▶ runs through the day.
+4. Selecting only Fernverkehr redraws the stations without moving the view.
+5. No category selected: stations disappear, KPIs show "–", no traceback in the app log.
+6. With `**/tiles.openfreemap.org/**` blocked (Playwright route): "Hintergrundkarte nicht erreichbar" and stations still visible.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add app/ tests/test_mapdata.py tests/test_app.py
+git commit -m "feat(app): MapLibre map component and Karte tab"
+```
+
+### Task 11: GitHub Pages workflow and public repository
 
 **Files:**
 - Create: `.github/workflows/pages.yml`
 - Modify: `README.md` (section "Online-Version")
 
 **Interfaces:**
-- Consumes: `app/` (Task 7), `data/processed/` (Task 5).
+- Consumes: `app/` (Tasks 9–10), `data/processed/` (Task 8).
 - Produces: a Pages deployment at `https://t-groessl.github.io/<repo>/` built by `uvx shinylive@0.8.13 export app site` and `mkdir -p site/data && cp data/processed/*.parquet data/processed/manifest.json site/data/`, with `actions/checkout@v4`, `astral-sh/setup-uv@v6`, `actions/upload-pages-artifact@v3` (path `site`), deploy job `actions/deploy-pages@v4` (environment `github-pages`), permissions `contents: read`, `pages: write`, `id-token: write`, concurrency group `pages`, triggers `push` on `main` and `workflow_dispatch`.
 
 - [ ] **Step 1: Export locally and check the browser build**
 
-Run: `uv run shinylive export app site && mkdir -p site/data && cp data/processed/* site/data/` then add a launch entry `{"name":"site","runtimeExecutable":"uv","runtimeArgs":["run","python","-m","http.server","8080","-d","site"],"port":8080}` and open it with `preview_start`. Add `site/` to `.gitignore`.
-Expected: the app loads in the browser pane (first load up to ~60 s), the filters appear after "Lade Daten …", KPIs and the map show the same numbers as the local run. Any `ModuleNotFoundError` here means an import outside the allowed runtime set.
+Run: `uv run shinylive export app site && mkdir -p site/data && cp data/processed/* site/data/` then add a launch entry `{"name":"site","runtimeExecutable":"uv","runtimeArgs":["run","python","-m","http.server","8080","-d","site"],"port":8080}` and open it with `preview_start` (app shell) and the Playwright browser tool (map; the built-in pane has no WebGL). Add `site/` to `.gitignore`.
+Expected: the app loads (first load up to ~60 s), the filters appear after "Lade Daten …", KPIs and the map show the same numbers as the local run, MapLibre loads as ruled in Task 7. Any `ModuleNotFoundError` here means an import outside the allowed runtime set.
 
 - [ ] **Step 2: Write `.github/workflows/pages.yml` and the README section**
 
@@ -694,8 +888,8 @@ Then run: `gh api --method POST repos/t-groessl/zugverspaetung-eda/pages -f buil
 
 - [ ] **Step 4: Verify the deployment**
 
-Run: `gh run watch --exit-status` (pick the latest run id from `gh run list`), then open `https://t-groessl.github.io/zugverspaetung-eda/` in the built-in browser.
-Expected: workflow green (build ≈ 1 min with the bundle, deploy ≈ 20 s), app loads, map renders, no console errors about `/data/` fetches.
+Run: `gh run watch --exit-status` (pick the latest run id from `gh run list`), then open `https://t-groessl.github.io/zugverspaetung-eda/` with the Playwright browser tool.
+Expected: workflow green (build ≈ 1 min with the bundle, deploy ≈ 20 s), app loads, the MapLibre map renders with tiles, no console errors about `/data/` fetches.
 
 - [ ] **Step 5: Commit**
 
@@ -705,7 +899,7 @@ git commit -m "ci: deploy Shinylive export to GitHub Pages"
 git push
 ```
 
-### Task 9: Zeitmuster tab
+### Task 12: Zeitmuster tab
 
 **Files:**
 - Modify: `app/app.py` (replace the Zeitmuster placeholder), `app/charts.py`
@@ -755,14 +949,15 @@ git add app/app.py app/charts.py tests/test_charts.py tests/conftest.py
 git commit -m "feat(app): Zeitmuster tab"
 ```
 
-### Task 10: Bahnhöfe & Linien tab
+### Task 13: Bahnhöfe & Linien tab
 
 **Files:**
 - Modify: `app/app.py`, `app/charts.py`
 - Test: `tests/test_charts.py`
 
 **Interfaces:**
-- Consumes: `agg_station_kpi`, `agg_station_month_type`, `agg_station_hour`, `agg_major_hour_weekday_type`, `agg_line_route`, `agg_line_kpi`, `stations`.
+- Consumes: `agg_station_kpi`, `agg_station_month_type`, `agg_station_hour_type` (summed over the selected categories), `agg_major_hour_weekday_type`, `agg_line_route`, `agg_line_kpi`, `stations` (with `station_id`, Task 8), `profile_station` (Task 10).
+- Stations are physical stations: the picker, the ranking and every station profile aggregate all EVAs of one `station_id` (measures are additive); the picker is `ui.input_selectize("station", "Bahnhof", choices)` with `{station_id: name}` (name and order from `physical_stations`, large stations first, then `n_stops`). When `profile_station()` changes, `ui.update_selectize("station", selected=profile_station())`.
 - Produces in `app/charts.py`: `station_profile(df: pd.DataFrame) -> go.Figure` (x hour 0–23, bars `n_valid` on a secondary axis, line `share_delayed`), `station_heatmap(df: pd.DataFrame) -> go.Figure` (hour × weekday for one major station, reuse `heatmap_hour_weekday`), `station_mix(df: pd.DataFrame) -> go.Figure` (horizontal bars: `n_stops` and `share_delayed` per `train_category` for one station, from `ratios(agg_station_month_type[eva], ["train_category"])`), `route_profile(df: pd.DataFrame) -> go.Figure` (x `route_pos`, y `mean_delay` with `p50_delay`/`p90_delay` band, hover `station_name` and `n_valid`; input = `add_ratios(agg_line_route[line_key])`), `parcoords(df: pd.DataFrame) -> go.Figure` (`go.Parcoords` over `n_stops`, `mean_delay`, `p50_delay`, `p90_delay`, `share_delayed`, `share_canceled`, `delay_gain`, coloured by `share_delayed`; input = `add_ratios(agg_line_kpi)`).
 - App: ranking `render.data_frame` returning `render.DataGrid(df, filters=True, height="420px")` over `ratios(filtered agg_station_month_type, ["eva"])` merged with `agg_station_kpi` columns `name`, `p50_delay`, `p90_delay`, restricted by `ui.input_numeric("min_stops", "Mindestanzahl Halte", 5000)`; station picker `@render.ui` → `ui.input_selectize("station", "Bahnhof", choices)` with choices `{eva: name}` sorted major first then by `n_stops`; line picker `ui.input_selectize("line", "Linie", choices)` from `agg_line_kpi` filtered by the selected categories, sorted by `n_stops`; parcoords over `agg_line_kpi` for the selected categories with `ui.input_slider("parcoords_top", "Linien (nach Halten)", 20, 300, 100)`.
 
@@ -792,7 +987,7 @@ Layout: top row ranking grid (left, 7) and station profile plus train mix (right
 
 - [ ] **Step 4: Run tests and check in the browser**
 
-Run: `uv run pytest -v` → all pass. Browser: pick "Berlin Ostkreuz" (must have a profile, from the `additionalIds` match), pick an ICE line and see delay grow along the route, brush an axis in the parcoords.
+Run: `uv run pytest -v` → all pass. Browser: pick "Berlin Ostkreuz" (must have a profile, from the `additionalIds` match); on the Karte tab click Köln Hbf → "Ganzes Profil öffnen" lands here with Köln Hbf selected; pick an ICE line and see delay grow along the route, brush an axis in the parcoords.
 
 - [ ] **Step 5: Commit**
 
@@ -801,7 +996,7 @@ git add app/app.py app/charts.py tests/test_charts.py
 git commit -m "feat(app): Bahnhöfe & Linien tab with route propagation and parallel coordinates"
 ```
 
-### Task 11: Zusammenhänge tab (Cramér's V, η², IV/WoE, mosaic, scatter)
+### Task 14: Zusammenhänge tab (Cramér's V, η², IV/WoE, mosaic, scatter)
 
 **Files:**
 - Create: `app/stats.py`
@@ -810,7 +1005,7 @@ git commit -m "feat(app): Bahnhöfe & Linien tab with route propagation and para
 
 **Interfaces:**
 - Consumes: `stops_sample` filtered by months/categories, valid rows only (`delayed` not NULL).
-- Produces in `app/stats.py`: `hour_band(hour: pd.Series) -> pd.Series` with ordered categories `"Nacht (0–5)"`, `"Morgen (6–9)"`, `"Tag (10–15)"`, `"Abend (16–19)"`, `"Spätabend (20–23)"`; `FACTORS: dict[str, str]` = `{"train_category": "Zugkategorie", "hour_band": "Tageszeit", "weekday": "Wochentag", "month": "Monat", "is_holiday": "Feiertag (im Bundesland)", "station_category": "Bahnhofskategorie", "is_major": "Großer Bahnhof", "prev_delayed": "Vorheriger Halt verspätet"}`; `prepare_factors(df: pd.DataFrame) -> pd.DataFrame` (adds `hour_band`, `prev_delayed` = `prev_dep_delay >= 6` as `"ja"/"nein"/"unbekannt"`, casts factor columns to string with missing values as `"unbekannt"`); `cramers_v(x: pd.Series, y: pd.Series) -> float` (chi² computed with numpy from `pd.crosstab`: `expected = outer(row sums, col sums) / n`, summed over cells with `expected > 0`; result `sqrt(chi2 / (n * (min(r, c) - 1)))`, `0.0` when either variable has fewer than two levels; no scipy); `correlation_ratio(groups: pd.Series, values: pd.Series) -> float` (η² = between-group sum of squares / total); `woe_iv(factor: pd.Series, target: pd.Series) -> tuple[pd.DataFrame, float]` (columns `level`, `n`, `n_delayed`, `share_delayed`, `woe`, `iv`; 0.5 Laplace smoothing on both counts; event = delayed); `association_table(df: pd.DataFrame) -> pd.DataFrame` (one row per FACTORS key: `factor`, `label`, `cramers_v`, `eta2` against `arr_delay`, `iv`, sorted by `cramers_v` desc); `contingency(df: pd.DataFrame, factor: str) -> pd.DataFrame` (crosstab factor × delayed with counts).
+- Produces in `app/stats.py`: `hour_band(hour: pd.Series) -> pd.Series` with ordered categories `"Nacht (0–5)"`, `"Morgen (6–9)"`, `"Tag (10–15)"`, `"Abend (16–19)"`, `"Spätabend (20–23)"`; `FACTORS: dict[str, str]` = `{"train_category": "Zugkategorie", "hour_band": "Tageszeit", "weekday": "Wochentag", "month": "Monat", "is_holiday": "Feiertag (im Bundesland)", "station_category": "Bahnhofskategorie", "is_major": "Großer Bahnhof (DB-Kategorie 1–2)", "prev_delayed": "Vorheriger Halt verspätet"}`; `prepare_factors(df: pd.DataFrame) -> pd.DataFrame` (adds `hour_band`, `prev_delayed` = `prev_dep_delay >= 6` as `"ja"/"nein"/"unbekannt"`, casts factor columns to string with missing values as `"unbekannt"`); `cramers_v(x: pd.Series, y: pd.Series) -> float` (chi² computed with numpy from `pd.crosstab`: `expected = outer(row sums, col sums) / n`, summed over cells with `expected > 0`; result `sqrt(chi2 / (n * (min(r, c) - 1)))`, `0.0` when either variable has fewer than two levels; no scipy); `correlation_ratio(groups: pd.Series, values: pd.Series) -> float` (η² = between-group sum of squares / total); `woe_iv(factor: pd.Series, target: pd.Series) -> tuple[pd.DataFrame, float]` (columns `level`, `n`, `n_delayed`, `share_delayed`, `woe`, `iv`; 0.5 Laplace smoothing on both counts; event = delayed); `association_table(df: pd.DataFrame) -> pd.DataFrame` (one row per FACTORS key: `factor`, `label`, `cramers_v`, `eta2` against `arr_delay`, `iv`, sorted by `cramers_v` desc); `contingency(df: pd.DataFrame, factor: str) -> pd.DataFrame` (crosstab factor × delayed with counts).
 - Produces in `app/charts.py`: `association_bars(df: pd.DataFrame, metric: str) -> go.Figure`, `woe_bars(df: pd.DataFrame) -> go.Figure` (WoE per level, colour by sign, hover `n`, `share_delayed`), `mosaic(ct: pd.DataFrame, x_label: str) -> go.Figure` (variable-width stacked bars: bar width ∝ row total, segments = delayed share, built with `go.Bar` and explicit `x`/`width`), `scatter_prev_delay(df: pd.DataFrame) -> go.Figure` (≤ 20,000 points sampled with `random_state=0`, `prev_dep_delay` vs `arr_delay`, opacity 0.2, plus the binned mean line for 1-minute bins 0–60).
 - App inputs: `ui.input_select("factor", "Faktor", FACTORS)` driving WoE bars and mosaic.
 
@@ -878,7 +1073,7 @@ git add app/stats.py app/app.py app/charts.py tests/test_stats.py tests/test_cha
 git commit -m "feat(app): Zusammenhänge tab with Cramér's V, eta squared, IV/WoE, mosaic and scatter"
 ```
 
-### Task 12: Cluster tab
+### Task 15: Cluster tab
 
 **Files:**
 - Create: `app/cluster.py`
@@ -886,9 +1081,9 @@ git commit -m "feat(app): Zusammenhänge tab with Cramér's V, eta squared, IV/W
 - Test: `tests/test_cluster.py`, `tests/test_charts.py`
 
 **Interfaces:**
-- Consumes: `agg_station_hour`, `stations`, `agg_station_kpi`.
-- Produces in `app/cluster.py`: `profile_matrix(agg_station_hour: pd.DataFrame, min_stops: int = 5000, mode: str = "absolut") -> pd.DataFrame` (index `eva`, columns 0–23 = `share_delayed` per hour; stations with `n_valid` sum ≥ `min_stops`; missing hours filled with the station's mean; `mode="relativ"` subtracts the row mean); `cluster_stations(profiles: pd.DataFrame, k: int, method: str = "kmeans") -> pd.Series` (labels 0..k−1 indexed by `eva`; `KMeans(n_clusters=k, n_init=10, random_state=0)` or `AgglomerativeClustering(n_clusters=k, linkage="ward")`); `pca_2d(profiles: pd.DataFrame) -> tuple[pd.DataFrame, list[float]]` (columns `pc1`, `pc2`, explained variance ratios); `cluster_summary(profiles, labels, stations_kpi) -> pd.DataFrame` (cluster, n_stations, mean share_delayed, three example station names with the most stops).
-- Produces in `app/charts.py`: `pca_scatter(df: pd.DataFrame) -> go.Figure` (`pc1`, `pc2`, colour `cluster` as string, hover `name`), `cluster_profiles(profiles: pd.DataFrame, labels: pd.Series) -> go.Figure` (mean profile per cluster, x hour), `cluster_map(df: pd.DataFrame) -> go.Figure` (reuse `station_map` with discrete colour by `cluster`).
+- Consumes: `agg_station_hour_type` (summed over categories per `eva` and `hour`), `stations`, `agg_station_kpi`.
+- Produces in `app/cluster.py`: `profile_matrix(hour_table: pd.DataFrame, min_stops: int = 5000, mode: str = "absolut") -> pd.DataFrame` (index `eva`, columns 0–23 = `share_delayed` per hour; stations with `n_valid` sum ≥ `min_stops`; missing hours filled with the station's mean; `mode="relativ"` subtracts the row mean); `cluster_stations(profiles: pd.DataFrame, k: int, method: str = "kmeans") -> pd.Series` (labels 0..k−1 indexed by `eva`; `KMeans(n_clusters=k, n_init=10, random_state=0)` or `AgglomerativeClustering(n_clusters=k, linkage="ward")`); `pca_2d(profiles: pd.DataFrame) -> tuple[pd.DataFrame, list[float]]` (columns `pc1`, `pc2`, explained variance ratios); `cluster_summary(profiles, labels, stations_kpi) -> pd.DataFrame` (cluster, n_stations, mean share_delayed, three example station names with the most stops).
+- Produces in `app/charts.py`: `pca_scatter(df: pd.DataFrame) -> go.Figure` (`pc1`, `pc2`, colour `cluster` as string, hover `name`), `cluster_profiles(profiles: pd.DataFrame, labels: pd.Series) -> go.Figure` (mean profile per cluster, x hour), `cluster_map(df: pd.DataFrame) -> go.Figure` (`px.scatter_mapbox` with `mapbox_style="carto-positron"`, discrete colour by `cluster` as string, size `n_stops` with `size_max=14`, zoom 5, center lat 51.1 lon 10.4, hover `name`; the only plotly map left in the app).
 - App inputs: `ui.input_slider("k", "Anzahl Cluster", 2, 8, 4)`, `ui.input_radio_buttons("method", "Verfahren", {"kmeans": "k-Means", "ward": "Hierarchisch (Ward)"})`, `ui.input_radio_buttons("profile_mode", "Profil", {"absolut": "absolut", "relativ": "relativ zum Bahnhofsmittel"})`, `ui.input_numeric("cluster_min_stops", "Mindestanzahl gültiger Halte", 5000)`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -944,7 +1139,7 @@ git add app/cluster.py app/app.py app/charts.py tests/test_cluster.py tests/test
 git commit -m "feat(app): Cluster tab with k-means, Ward and PCA"
 ```
 
-### Task 13: Datenqualität and Über tabs
+### Task 16: Datenqualität and Über tabs
 
 **Files:**
 - Modify: `app/app.py`, `app/charts.py`, `README.md`
@@ -954,7 +1149,7 @@ git commit -m "feat(app): Cluster tab with k-means, Ward and PCA"
 - Consumes: `data_quality`, `dq_daily`, `collector_runs`, `stations`, `manifest`.
 - Produces in `app/charts.py`: `dq_bars(df: pd.DataFrame, value: str, title: str) -> go.Figure` (x `month`, bars; used for `n_planless_hours`, the share columns and `missing_hours` = `hours_expected − hours_with_data`); `label_source_bars(df: pd.DataFrame) -> go.Figure` (per month, stacked shares of reported / stale forecast / plan copy among `n_arr_labels`); `collector_gaps(df: pd.DataFrame) -> go.Figure` (scatter of `gap_h` over `run_start`, points over 7 h highlighted, dashed line at 6 h); `bad_labels_daily(df: pd.DataFrame) -> go.Figure` (daily share of plan copies and stale forecasts).
 - Datenqualität tab, opening with the label story (it explains why some days look too punctual): `label_source_bars`, `collector_gaps` and `bad_labels_daily` with a short German reading under each (collector every ~6 h, feed keeps a stop ~6–7 h, longer gaps produce stale forecasts and copied plan times that read as 0; worse from July 2026; worst day 2026-08-28), and a card with the five worst days from `dq_daily`. Then `render.data_frame` of `data_quality` with derived columns `missing_hours`, `share_canceled`, `share_replacement`, `share_no_plan`, `share_no_arrival` (formatted); three `dq_bars` (Stunden ohne Fahrplandaten = `n_planless_hours`, Ausfallquote, Anteil ohne Planeintrag); a card "Bahnhöfe ohne Koordinaten" with `unmatched_stations` count and stop share from `manifest` and a list of the five largest unmatched stations from `stations`; a `ui.markdown` list of limitations in German (copied plan times and stale forecasts are excluded from delay figures, because in the raw data they make bad-gap days look too punctual; Bus/SEV has no reliable real-time data; rows without train type are dropped; missing hours per the dataset notes; `hours_expected` is days × 24 on naive local timestamps, so the DST switch makes March show one hour short and October one hour doubled; cancelled stops carry no delay; no delay causes; departure vs arrival delay; origin stops without arrival; holidays by federal state of the station, nationwide only where the station is unmatched; sample vs aggregates).
-- Über tab: `ui.markdown` with purpose, data source and licence lines (Deutsche Bahn via piebro/deutsche-bahn-data, CC BY 4.0; station coordinates db-stations 5.0.2, CC BY 4.0), method glossary (Cramér's V, η², IV/WoE, Mosaikplot, Parallelkoordinaten, k-Means, Ward, PCA: one sentence each), definitions (verspätet ≥ 6 min, Ankunftsverspätung, Ausfall), period from `manifest`, link to the repository and the hosted version, author and module line.
+- Über tab: `ui.markdown` with purpose, data source and licence lines (Deutsche Bahn via piebro/deutsche-bahn-data, CC BY 4.0; station coordinates db-stations 5.0.2, CC BY 4.0; background map OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors (ODbL); map library MapLibre GL JS, BSD-3-Clause), method glossary (Cramér's V, η², IV/WoE, Mosaikplot, Parallelkoordinaten, k-Means, Ward, PCA: one sentence each), definitions (verspätet ≥ 6 min, Ankunftsverspätung, Ausfall), period from `manifest`, link to the repository and the hosted version, author and module line.
 
 - [ ] **Step 1: Write the failing chart test**
 
@@ -988,14 +1183,83 @@ git add app/app.py app/charts.py tests/test_charts.py README.md
 git commit -m "feat(app): Datenqualität and Über tabs"
 ```
 
-### Task 14: Polish, install test, deploy check
+### Task 17: Stretch layer (where delay builds up)
+
+**Files:**
+- Modify: `etl/aggregate.py`, `etl/build.py`, `app/loader.py`, `app/mapdata.py`, `app/www/map.js`, `app/app.py`
+- Test: `tests/test_aggregate.py`, `tests/test_mapdata.py`
+- Rebuild: `data/processed/`
+
+**Interfaces:**
+- Produces in `etl/aggregate.py`: `agg_stretch(con) -> pd.DataFrame` with columns `eva_a`, `eva_b` (`eva_a < eva_b` as strings), `train_category`, `month`, `n_runs`, `n_gain`, `sum_gain` (all counts `::bigint`). Pairs come from the `stops` view restricted to `route_pos < 100`: per `ride_key` ordered by `route_pos`, `lag(eva)` and `lag(route_pos)`; keep rows with `prev_pos = route_pos - 1` and `prev_eva <> eva`; gain = `arr_delay - prev_dep_delay` (NULL if either is NULL).
+- `assemble_tables` and `TABLES` gain `agg_stretch`.
+- Produces in `app/mapdata.py`: `MIN_GAIN = 30`; `stretch_payload(stations: pd.DataFrame, stretch: pd.DataFrame) -> dict` with lists `a_lon`, `a_lat`, `b_lon`, `b_lat`, `n` (n_runs), `gain` (`sum_gain / n_gain`). Stretches are pooled per unordered `station_id` pair (input already filtered by months and categories); pairs inside one station and pairs without coordinates are dropped, then pooled pairs with `n_gain < MIN_GAIN` (`sum_gain` = `coalesce(sum, 0)` in the ETL).
+- JavaScript: `Shiny.addCustomMessageHandler("map-stretches", payload)`; line layer below the stations: colour from `GAIN_SCALE` at gain stops `[-1.5, -0.3, 0, 1.2, 3]`, width `max(0.6, 0.006·√n)` at z5 → `max(1.5, 0.03·√n)` at z10, opacity 0.95 at z9 → 0.35 at z12; the Strecken checkbox becomes active, and its legend reads "holt auf · ±0 · +3 min".
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+# tests/test_aggregate.py
+def test_stretch_gain_from_reported_values(con):
+    df = ag.agg_stretch(con).set_index(["eva_a", "eva_b"])
+    assert len(df) == 2  # additional stop 101 and single-stop rides never form a stretch
+    a = df.loc[("08000284", "08089028")]
+    assert a.n_runs == 2 and a.n_gain == 1 and a.sum_gain == 7  # day 1: arr 10 at pos 2 − dep 3 at pos 1; day 2 plan copy
+    b = df.loc[("08000284", "08099999")]
+    assert b.n_runs == 2 and b.n_gain == 0 and b.sum_gain == 0  # cancelled and stale forecast carry no delay
+    assert set(df.train_category) == {"Regionalverkehr"} and set(df.month) == {"2026-01"}
+```
+
+```python
+# tests/test_mapdata.py
+from mapdata import MIN_GAIN, stretch_payload
+
+def test_stretch_payload_pools_and_filters():
+    s = pd.DataFrame({"eva_a": ["08000001", "08000002", "08000001", "08000002"],
+                      "eva_b": ["08000003", "08000003", "08000002", "08099999"],
+                      "train_category": "Regionalverkehr", "month": "2026-01",
+                      "n_runs": [40, 20, 50, 50], "n_gain": [20, 20, 50, 50], "sum_gain": [20, 60, 0, 0]})
+    pl = stretch_payload(ST, s)
+    assert pl["n"] == [60] and pl["gain"] == [2.0]  # two EVA pairs of one station pair pooled; same-station and unplaceable dropped
+    assert stretch_payload(ST, s.assign(n_gain=10))["n"] == []  # pooled n_gain 20 < MIN_GAIN
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/test_aggregate.py tests/test_mapdata.py -v`
+Expected: FAIL with `AttributeError: ... agg_stretch` and `ImportError: stretch_payload`.
+
+- [ ] **Step 3: Implement `agg_stretch`, `stretch_payload`, the `map-stretches` layer and the effect that sends it**
+
+- [ ] **Step 4: Run the whole suite**
+
+Run: `uv run pytest -q`
+Expected: all pass.
+
+- [ ] **Step 5: Rebuild the bundle (aggregates only)**
+
+Run the Task 8 Step 5 command again.
+Expected: `agg_stretch` about 145 k rows and 1.5–2 MB (2026-03 alone: 11,892 rows, 8,272 pairs); size check passes; total ≈ 22 MB.
+
+- [ ] **Step 6: Check in the Playwright browser**
+
+Expected: Strecken on → lines between neighbouring stations, mostly orange, blue where trains make up time; only Fernverkehr → long nonstop ICE stretches remain; at zoom 11 lines fade and the tracks show through; turning the layer off hides the legend.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add etl/ app/ tests/ data/processed/
+git commit -m "feat: stretch table and map layer for where delay builds up"
+```
+
+### Task 18: Polish, install test, deploy check
 
 **Files:**
 - Modify: `app/app.py`, `app/www/style.css`, `README.md`, `requirements.txt`
 
 - [ ] **Step 1: Consistency pass**
 
-Every figure goes through `base_layout`; every tab has a one-sentence German intro (`ui.p`) saying what the view answers; the sidebar states the active period and the 6-minute definition; tab order and titles exactly: Überblick, Zeitmuster, Bahnhöfe & Linien, Zusammenhänge, Cluster, Datenqualität, Über. Remove the "Folgt." placeholders.
+Every figure goes through `base_layout`; every tab has a one-sentence German intro (`ui.p`) saying what the view answers; the filter control states the active period and the 6-minute definition; tab order and titles exactly: Karte, Zeitmuster, Bahnhöfe & Linien, Zusammenhänge, Cluster, Datenqualität, Über. Remove the "Folgt." placeholders.
 
 - [ ] **Step 2: Clean-environment install test on a second interpreter**
 
@@ -1008,7 +1272,7 @@ Expected: install succeeds without compiling anything, app serves on 8001 and lo
 
 - [ ] **Step 3: Shinylive deploy check**
 
-Push, wait for the Pages workflow (`gh run watch --exit-status`), open the public URL in the built-in browser, walk through all seven tabs.
+Push, wait for the Pages workflow (`gh run watch --exit-status`), open the public URL in the built-in browser, walk through all seven tabs (Playwright browser tool for the map).
 Expected: all tabs render; note the cold-load time in the README (open the link before the pitch).
 
 - [ ] **Step 4: Full test run and commit**
@@ -1021,7 +1285,7 @@ git commit -m "chore: polish, install test on Python 3.13, README"
 git push
 ```
 
-### Task 15 (optional, only after Task 14): Vorhersage tab
+### Task 19 (optional, only after Task 18): Vorhersage tab
 
 **Files:**
 - Create: `app/model.py`
@@ -1029,7 +1293,7 @@ git push
 - Test: `tests/test_model.py`
 
 **Interfaces:**
-- Consumes: `stops_sample` (valid rows), `prepare_factors` (Task 11).
+- Consumes: `stops_sample` (valid rows), `prepare_factors` (Task 14).
 - Produces: `fit_model(df: pd.DataFrame) -> tuple[Pipeline, dict[str, float]]` (`ColumnTransformer` one-hot on `train_category`, `hour_band`, `weekday`, `is_holiday`, `is_major`, `station_category` + numeric `prev_dep_delay` clipped to 0–60 with missing → 0 plus indicator; `LogisticRegression(max_iter=500, class_weight="balanced")`; 80/20 split `random_state=0`; metrics `auc`, `accuracy`, `n_train`); `coefficients(pipe: Pipeline) -> pd.DataFrame` (`feature`, `coef`, sorted by abs); `predict_one(pipe: Pipeline, **features) -> float` (probability delayed).
 - Produces in `app/charts.py`: `coef_bars(df: pd.DataFrame, top: int = 20) -> go.Figure`.
 - App: fit once in a `@reactive.calc` on the filtered sample; what-if form (category, Tageszeit, Wochentag, Feiertag, großer Bahnhof, Bahnhofskategorie, Verspätung am vorherigen Halt) with a `ui.value_box` showing the probability; AUC shown in the card header; one sentence that this is a descriptive, explainable model, not a forecast product.
@@ -1038,12 +1302,12 @@ git push
 - [ ] **Step 2: Run to verify failure, implement `app/model.py`, the chart and the tab, run to pass.**
 - [ ] **Step 3: Verify in both run modes (local and Shinylive export), commit `feat(app): optional Vorhersage tab`.**
 
-### Task 16: Pitch outline
+### Task 20: Pitch outline
 
 **Files:**
 - Create: `docs/pitch.md`
 
-- [ ] **Step 1: Write `docs/pitch.md`** (German): 7-minute storyline with timings (Problem 0:30, Daten und Definition 1:00, Überblick-Demo 1:00, Zeitmuster 1:00, Bahnhöfe & Linien 1:00, Zusammenhänge + Cluster 1:30, Datenqualität + Fazit 1:00), the exact click path per tab, three "Aha" numbers taken from the real bundle (fill in from the app), backup plan (open the Pages link before the talk, local run as fallback, screenshots folder `docs/screenshots/`), and the mapping from each course technique to the tab that shows it.
+- [ ] **Step 1: Write `docs/pitch.md`** (German): 7-minute storyline with timings (Problem 0:30, Daten und Definition 1:00, Karten-Demo 1:00 (große Bahnhöfe, Stunden-Regler ▶, Strecken, Klick auf einen Bahnhof), Zeitmuster 1:00, Bahnhöfe & Linien 1:00, Zusammenhänge + Cluster 1:30, Datenqualität + Fazit 1:00), the exact click path per tab, three "Aha" numbers taken from the real bundle (fill in from the app), backup plan (open the Pages link before the talk, local run as fallback, screenshots folder `docs/screenshots/`), and the mapping from each course technique to the tab that shows it.
 - [ ] **Step 2: Commit** `docs: pitch outline`.
 
 ---
@@ -1060,3 +1324,9 @@ git push
 - Fixture walk-through: snapshot times are UTC, January is UTC+1, so every snapshot marked "after" lies after the change time it covers in Berlin time; row 7's snapshot (08:30 Berlin) lies before its change time (08:45), which makes it a stale forecast; row 3 is the only cancelled stop of its 4-stop ride, so T3, not T2.
 - Decisions taken here, open to Tobias's review: Bus/SEV stays a selectable category without delay figures (off by default); plan copies stay stops with an unknown delay rather than being deleted (notebook 03 §7); additional stops count as stops but not in route profiles.
 - Not changed: Pyodide/Shinylive pins and the optional Vorhersage tab (Task 15). A tree model in the browser would need a newer Shinylive than the pinned one; decide that only if Task 15 starts.
+
+## Self-review notes (revision 3, 2026-11-26)
+
+- Spec coverage (amendment): §2 goals → Tasks 9–10 (map page, view persistence, slider, card, look), Task 17 (stretches); §5 data → Task 8 (station_id, is_major, hourly table), Task 17 (`agg_stretch`); §6 elements and values → Task 10 interfaces; §7 spike, offline behaviour, delivery, smoke checks → Tasks 7 and 10; §8 supersedes → Global Constraints, Bundle schema, Tasks 11–16 edits.
+- Expected values come from the fixture walk-through (interim rows printed on 2026-11-26: R1 day 1 pos 2 arr 10 / prev dep 3, day 2 plan copy and stale forecast) and from measurements on the real data the same day (221 k hourly rows, 107 large stations, 5,368 physical stations, 2026-03 stretches 11,892 rows).
+- Interface consistency: `station_points`/`station_hours`/`stations_payload`/`card_data` (Tasks 9–10) and `stretch_payload` (Task 17) share the `ST`/`MT` fixtures in `tests/test_mapdata.py`; `profile_station` is produced in Task 10 and consumed in Task 13; the filter inputs keep their v1.0 names `months` and `categories`.
