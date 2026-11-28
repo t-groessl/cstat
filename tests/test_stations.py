@@ -18,3 +18,19 @@ def test_eva_join_uses_id_and_additional_ids(raw_month, raw_change, stations_ndj
     assert by.loc["08089028", "station_id"] == "8011162" and by.loc["08099999", "station_id"] == "08099999"
     assert by.loc["08000284", "is_major"] and by.loc["08089028", "is_major"] and not by.loc["08099999", "is_major"]
     assert st.eva.str.len().eq(8).all()
+
+
+def test_station_name_ties_pick_alphabetically_first(tmp_path):
+    names = {"08000001": ["Zeta", "Zeta", "Alpha", "Alpha"],      # tie -> Alpha
+             "08000002": ["Mitte", "Beta", "Beta", "Alpha"],      # most frequent wins
+             "08000003": ["Ypsilon", "Xanten", "Wedel", "Ulm"]}   # four-way tie -> Ulm
+    rows = [(eva, n, "K") for eva, ns in names.items() for n in ns] + [("08000001", "Aaa", "R1")] * 3
+    pd.DataFrame(rows, columns=["eva", "station_name", "label_class"]).to_parquet(tmp_path / "stops-x.parquet")
+    st = build_stations((tmp_path / "stops-*.parquet").as_posix(), load_station_index_empty())
+    assert st.set_index("eva").name.to_dict() == {"08000001": "Alpha", "08000002": "Beta", "08000003": "Ulm"}
+
+
+def load_station_index_empty() -> pd.DataFrame:
+    return pd.DataFrame({"eva_key": pd.Series([], dtype="int64"), "station_id": pd.Series([], dtype="str"),
+                         "name": [], "lat": [], "lon": [], "category": pd.Series([], dtype="Int8"),
+                         "federal_state": pd.Series([], dtype="str")})

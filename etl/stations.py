@@ -9,6 +9,8 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from etl.aggregate import most_frequent_sql
+
 
 def load_station_index(ndjson_path: Path) -> pd.DataFrame:
     """One row per db-stations id and per additional id: eva_key, station_id, name, lat, lon, category, federal_state.
@@ -38,22 +40,23 @@ def load_station_index(ndjson_path: Path) -> pd.DataFrame:
 def build_stations(interim_glob: str, index: pd.DataFrame) -> pd.DataFrame:
     """The `stations` bundle table over interim rows without class R1.
 
-    name is the most frequent station_name in the data; station_id is the db-stations id
-    (the EVA itself when unmatched); is_major marks DB station categories 1 and 2;
-    matched says whether db-stations knows the EVA.
+    name is the most frequent station_name in the data (ties: alphabetically first);
+    station_id is the db-stations id (the EVA itself when unmatched); is_major marks
+    DB station categories 1 and 2; matched says whether db-stations knows the EVA.
     """
     con = duckdb.connect()
     con.register("station_index", index)
     df = con.sql(f"""
-    with s as (
-        select eva, mode(station_name) as name, count(*) as n_stops
-        from read_parquet('{interim_glob}')
-        where label_class <> 'R1'
-        group by eva)
-    select s.eva, coalesce(i.station_id, s.eva) as station_id, s.name, i.lat, i.lon, i.category,
+    with r as (
+        select eva, station_name from read_parquet('{interim_glob}') where label_class <> 'R1'),
+    s as (
+        select eva, count(*) as n_stops from r group by eva),
+    nm as ({most_frequent_sql("r", "eva")})
+    select s.eva, coalesce(i.station_id, s.eva) as station_id, nm.station_name as name, i.lat, i.lon, i.category,
            i.federal_state, s.n_stops, coalesce(i.category in (1, 2), false) as is_major,
            i.eva_key is not null as matched
-    from s left join station_index i on try_cast(s.eva as bigint) = i.eva_key
+    from s left join nm using (eva)
+    left join station_index i on try_cast(s.eva as bigint) = i.eva_key
     order by s.n_stops desc, s.eva
     """).df()
     con.close()

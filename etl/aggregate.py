@@ -17,6 +17,16 @@ QUANTILES_SQL = "quantile_cont(arr_delay, 0.5) as p50_delay, quantile_cont(arr_d
 ARR_LABEL_CLASSES = "('K', 'T5', 'T6', 'T7', 'R2', 'R3')"
 
 
+def most_frequent_sql(src: str, keys: str, col: str = "station_name") -> str:
+    """SQL for the most frequent non-null `col` per `keys` over `src`; ties go to the alphabetically first.
+
+    Replaces mode(), whose choice among equally frequent values is arbitrary between runs.
+    """
+    return f"""select {keys}, {col} from (
+        select {keys}, {col}, count(*) as c from {src} where {col} is not null group by all)
+        qualify row_number() over (partition by {keys} order by c desc, {col}) = 1"""
+
+
 def register(con: duckdb.DuckDBPyConnection, interim_glob: str, stations: pd.DataFrame,
              holidays_by_state: pd.DataFrame) -> None:
     """Create the views `interim` (all rows), `stops` (without R1, with station and holiday columns), `stations`."""
@@ -68,14 +78,20 @@ def _lines_sql(min_stops: int) -> str:
 
 def agg_line_route(con, min_stops: int = 6000) -> pd.DataFrame:
     """Route profile per line and position; additional stops (route_pos >= 100) excluded."""
+    keys = "line_key, train_category, route_pos"
     return _df(con, f"""
-    select line_key, train_category, route_pos, mode(station_name) as station_name,
-           count(*) as n_stops, count(arr_delay) as n_valid, coalesce(sum(arr_delay), 0)::bigint as sum_delay,
-           count_if(delayed)::bigint as n_delayed, {QUANTILES_SQL}
-    from stops
-    where route_pos < 100 and line_key in ({_lines_sql(min_stops)})
-    group by line_key, train_category, route_pos
-    order by line_key, route_pos
+    with l as (
+        select * from stops where route_pos < 100 and line_key in ({_lines_sql(min_stops)})),
+    a as (
+        select {keys}, count(*) as n_stops, count(arr_delay) as n_valid,
+               coalesce(sum(arr_delay), 0)::bigint as sum_delay, count_if(delayed)::bigint as n_delayed,
+               {QUANTILES_SQL}
+        from l group by {keys}),
+    nm as ({most_frequent_sql("l", keys)})
+    select a.line_key, a.train_category, a.route_pos, nm.station_name,
+           a.n_stops, a.n_valid, a.sum_delay, a.n_delayed, a.p50_delay, a.p90_delay
+    from a left join nm using (line_key, train_category, route_pos)
+    order by a.line_key, a.route_pos
     """)
 
 

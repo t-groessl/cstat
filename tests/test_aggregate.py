@@ -64,3 +64,15 @@ def test_station_hour_type(con):
     assert df.n_stops.sum() == 12
     row = df.set_index(["eva", "hour", "train_category"]).loc[("08000284", 8, "Regionalverkehr")]
     assert row.n_stops == 2 and row.n_valid == 1 and row.sum_delay == 10
+
+
+def test_line_route_name_ties_pick_alphabetically_first():
+    c = duckdb.connect()
+    c.execute("""create view stops as select * from (values
+        ('L1', 'Fernverkehr', 1, 'Zeta', 1, false), ('L1', 'Fernverkehr', 1, 'Alpha', 2, false),
+        ('L1', 'Fernverkehr', 2, 'Ypsilon', 0, false), ('L1', 'Fernverkehr', 2, 'Xanten', 0, false),
+        ('L1', 'Fernverkehr', 2, 'Ulm', 0, false), ('L1', 'Fernverkehr', 3, 'Mitte', 0, false),
+        ('L1', 'Fernverkehr', 3, 'Beta', 0, false), ('L1', 'Fernverkehr', 3, 'Beta', 0, false))
+        t(line_key, train_category, route_pos, station_name, arr_delay, delayed)""")
+    df = ag.agg_line_route(c, min_stops=1)
+    assert df.set_index("route_pos").station_name.to_dict() == {1: "Alpha", 2: "Ulm", 3: "Beta"}
