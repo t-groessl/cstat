@@ -1,6 +1,7 @@
 # Zugverspätungen explorieren: Shiny Express app (local run and Shinylive).
 # No module docstring here: Express renders a top-level string as a page child,
 # which breaks the navbar page (Task 7 lesson).
+import json
 from collections.abc import Callable
 from pathlib import Path
 
@@ -8,25 +9,34 @@ import pandas as pd
 import plotly.graph_objects as go
 from shiny import reactive, render, req
 from shiny.types import SilentException
-from shiny.express import input, ui
+from shiny.express import app_opts, input, session, ui
 
-from charts import empty_figure
-from loader import CATEGORIES, load_bundle
+from charts import DELAY_SCALE, RULE, empty_figure
+from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
+                    month_label, period_label)
+from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, share_color, station_hours,
+                     station_points, stations_payload)
 
 HERE = Path(__file__).parent
-MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
-               "September", "Oktober", "November", "Dezember"]
 FONTS = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap"
+MAP_CONFIG = {"scale": DELAY_SCALE, "stops": MAP_STOPS, "grey": NO_DATA_COLOR}
+PROFILE_TAB = "Bahnhöfe & Linien"
 
+app_opts(static_assets=HERE / "www")
 ui.page_opts(title="Zugverspätungen explorieren", fillable=True, lang="de", id="tabs")
 ui.head_content(
     ui.tags.link(rel="preconnect", href="https://fonts.googleapis.com"),
     ui.tags.link(rel="preconnect", href="https://fonts.gstatic.com", crossorigin=""),
     ui.tags.link(rel="stylesheet", href=FONTS),
+    # MapLibre GL JS 4.7.1, vendored (Task 7 ruling): works offline and in Shinylive without a CDN.
+    ui.tags.link(rel="stylesheet", href="maplibre-gl.css"),
+    ui.tags.script(src="maplibre-gl.js"),
     ui.include_css(HERE / "www" / "style.css"),
 )
 
 bundle = reactive.value(None)
+selected_station = reactive.value(None)  # station_id shown in the map card
+profile_station = reactive.value(None)  # station_id handed to the Bahnhöfe & Linien tab (Task 13)
 
 
 @reactive.effect
@@ -35,11 +45,6 @@ async def _load():
     bundle.set(b)
     months = b["manifest"]["months"]
     ui.update_selectize("months", choices={m: month_label(m) for m in months}, selected=months)
-
-
-def month_label(m: str) -> str:
-    y, mo = m.split("-")
-    return f"{MONTH_NAMES[int(mo) - 1]} {y}"
 
 
 @reactive.calc
@@ -63,6 +68,11 @@ def months_selected() -> list[str]:
 
 
 @reactive.calc
+def months_filtered() -> bool:
+    return set(months_selected()) != set(tables()["manifest"]["months"])
+
+
+@reactive.calc
 def categories_selected() -> list[str]:
     """Selected categories; the three rail categories while the input is not yet bound."""
     chosen = _input_or_none(input.categories)
@@ -76,10 +86,169 @@ def figure_or_placeholder(df: pd.DataFrame, build: Callable[[pd.DataFrame], go.F
     return build(df)
 
 
-with ui.nav_panel("Karte"):
-    ui.div(id="map-stage")
+# ---------- Karte: data ----------
+@reactive.calc
+def month_type() -> pd.DataFrame:
+    return filter_frame(tables()["agg_station_month_type"], months_selected(), categories_selected())
 
-for _title in ["Zeitmuster", "Bahnhöfe & Linien", "Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
+
+@reactive.calc
+def map_points() -> pd.DataFrame:
+    return station_points(tables()["stations"], month_type())
+
+
+@reactive.calc
+def map_hours() -> pd.DataFrame:
+    """Hourly values over the whole window: the hour table respects categories, not months."""
+    return station_hours(tables()["stations"], filter_frame(tables()["agg_station_hour_type"], None,
+                                                            categories_selected()))
+
+
+@reactive.effect
+async def _send_stations():
+    await session.send_custom_message("map-stations", stations_payload(map_points(), months_filtered()))
+
+
+@reactive.effect
+async def _send_hours():
+    await session.send_custom_message("map-hours", hours_payload(tables()["stations"], map_hours()))
+
+
+@reactive.effect
+@reactive.event(input.map_station)
+def _pick_station():
+    selected_station.set(input.map_station())
+
+
+@reactive.effect
+@reactive.event(input.close_card)
+def _close_card():
+    selected_station.set(None)
+
+
+@reactive.effect
+def _drop_vanished_station():
+    """A filter change can remove the selected station from the map; then the card goes back to empty."""
+    sid = selected_station()
+    if sid is not None and sid not in set(map_points()["station_id"]):
+        selected_station.set(None)
+
+
+@reactive.effect
+async def _highlight():
+    await session.send_custom_message("map-select", {"id": selected_station()})
+
+
+@reactive.effect
+@reactive.event(input.open_profile)
+def _open_profile():
+    if selected_station() is not None:
+        profile_station.set(selected_station())
+        ui.update_navs("tabs", selected=PROFILE_TAB)
+
+
+# ---------- Karte: page ----------
+def _ctl(name: str, **attrs) -> dict:
+    """Attributes for a map control: data-map (read by map.js), no id, so Shiny leaves it unbound."""
+    return {"data-map": name, **attrs}
+
+
+def _seg(name: str, options: list[tuple[str, str]], **attrs):
+    buttons = [ui.tags.button(label, type="button", class_="on" if k == 0 else None, **{"data-v": v})
+               for k, (v, label) in enumerate(options)]
+    return ui.div(*buttons, class_="seg", **_ctl(name, **attrs))
+
+
+def _fact(value: str, label: str):
+    return ui.div(ui.tags.b(value, class_="num"), ui.span(label))
+
+
+with ui.nav_panel("Karte"):
+    with ui.div(id="map-stage"):
+        ui.div(id="map", **{"data-config": json.dumps(MAP_CONFIG)})
+        with ui.div(class_="map-grid"):
+            with ui.div(id="map-layers", class_="map-panel"):
+                with ui.div(class_="group"):
+                    ui.h3("Was die Karte zeigt")
+                    ui.tags.label(ui.tags.input(type="checkbox", checked="", **_ctl("lyr-st")), "Bahnhöfe",
+                                  class_="lyr")
+                    with ui.div(class_="sub"):
+                        _seg("scope", [("major", "Große Bahnhöfe"), ("all", "Alle")])
+                    ui.tags.label(ui.tags.input(type="checkbox", disabled=""), "Strecken: wo Verspätung entsteht",
+                                  ui.tags.small("folgt"), class_="lyr is-off")
+                    ui.tags.label(ui.tags.input(type="checkbox", **_ctl("lyr-heat")), "Dichte", class_="lyr")
+                    with ui.div(class_="sub"):
+                        _seg("dens", [("traffic", "Verkehr"), ("hot", "Verspätungs-Hotspots")], hidden="")
+                with ui.div(class_="group"):
+                    ui.h3("Farbe der Bahnhöfe")
+                    ui.tags.select(
+                        ui.tags.option(f"Anteil verspätet (ab {DELAY_THRESHOLD} min)", value="share"),
+                        ui.tags.option("Durchschnittliche Verspätung", value="mean"),
+                        ui.tags.option("Anteil ausgefallen", value="canc"),
+                        class_="form-select form-select-sm", **_ctl("color"))
+                    ui.div(class_="ramp", **_ctl("ramp"))
+                    ui.div(class_="ramp-lab", **_ctl("ramp-lab"))
+                    ui.div(ui.tags.i(class_="swatch", style=f"background:{NO_DATA_COLOR}"),
+                           "zu wenige Daten (unter 20 Halte)", class_="note no-data")
+
+            with ui.div(id="map-kpi", class_="map-panel"):
+
+                @render.ui
+                def map_kpis():
+                    k = kpis(month_type())
+                    period = period_label(months_selected(), tables()["manifest"]["months"])
+                    return ui.TagList(
+                        ui.div(_fact(fmt_pct(k["share_punctual"]), "pünktlich"),
+                               _fact(fmt_min(k["mean_delay"]), "Verspätung im Mittel"),
+                               _fact(fmt_pct(k["share_canceled"]), "ausgefallen"), class_="kpis"),
+                        ui.div(f"{period}, Halte ab {DELAY_THRESHOLD} min gelten als verspätet", class_="period"),
+                    )
+
+            with ui.div(id="map-time", class_="map-panel"):
+                with ui.div(class_="time"):
+                    ui.tags.button("▶", type="button", class_="play", title="Tag abspielen", **_ctl("play"))
+                    ui.tags.input(type="range", min="0", max="23", value="17", disabled="",
+                                  **{"aria-label": "Stunde", **_ctl("hour")})
+                    ui.div("Ganzer Tag", class_="clock num", **_ctl("clock"))
+                    ui.tags.button("Nach Stunde", type="button", class_="all", **_ctl("allday"))
+                ui.div("Stundenwerte: ganzes Jahr (der Monatsfilter gilt hier nicht)", class_="note",
+                       hidden="", **_ctl("hour-note"))
+
+            with ui.div(id="station-card", class_="map-panel card"):
+                ui.input_action_button("close_card", "×", class_="card-x", title="Schließen")
+
+                @render.ui
+                def station_card_body():
+                    sid = selected_station()
+                    if sid is None:
+                        return ui.div("Klicke auf einen Bahnhof, um sein Profil zu sehen.", class_="card-empty")
+                    c = card_data(sid, map_points(), map_hours())
+                    if c is None:
+                        return ui.div("Für diese Auswahl gibt es keine Daten zu diesem Bahnhof.", class_="card-empty")
+                    n = f"{c['n_stops']:,}".replace(",", ".")
+                    meta = f"{n} Halte" + (" in den gewählten Monaten" if months_filtered() else " im Jahr")
+                    if c["is_major"]:
+                        meta += ", großer Bahnhof (DB-Kategorie 1–2)"
+                    top = max([0.3] + [v for v in c["bars"] if v is not None])
+                    bars = [ui.tags.i(title=f"{h} Uhr: {fmt_pct(v)}", **{"data-h": str(h)},
+                                      style=f"height:{1 if v is None else max(2, v / top * 100):.0f}%;"
+                                            f"background:{share_color(v) or RULE}")
+                            for h, v in enumerate(c["bars"])]
+                    return ui.TagList(
+                        ui.p(c["name"], class_="name"),
+                        ui.div(meta, class_="meta"),
+                        ui.div(_fact(fmt_pct(c["share"]), "verspätet"), _fact(fmt_min(c["mean"]), "im Mittel"),
+                               _fact(fmt_pct(c["canc"]), "ausgefallen"), class_="facts"),
+                        ui.h3("Anteil verspätet nach Uhrzeit"),
+                        ui.div(*bars, class_="bars"),
+                        ui.div(*[ui.span(t) for t in ["0 Uhr", "6", "12", "18", "23"]], class_="axis"),
+                        ui.div("Stundenwerte: ganzes Jahr", class_="note") if months_filtered() else None,
+                    )
+
+                ui.input_action_button("open_profile", "Ganzes Profil öffnen", class_="card-open")
+    ui.include_js(HERE / "www" / "map.js", method="inline")
+
+for _title in ["Zeitmuster", PROFILE_TAB, "Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
     with ui.nav_panel(_title):
         ui.p("Folgt.")
 

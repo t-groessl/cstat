@@ -20,6 +20,8 @@ TABLES: list[str] = [
 CATEGORIES = ["Fernverkehr", "Regionalverkehr", "S-Bahn", "Bus/SEV"]
 DELAY_THRESHOLD = 6  # minutes; a stop counts as "verspätet" from here on
 WEEKDAY_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
+               "September", "Oktober", "November", "Dezember"]
 MEASURES = ["n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"]
 
 
@@ -129,3 +131,20 @@ def fmt_pct(x: float) -> str:
 def fmt_min(x: float) -> str:
     """3.21 -> "3,2 min"; NaN -> "–"."""
     return "–" if _bad(x) else f"{x:.1f} min".replace(".", ",")
+
+
+def month_label(m: str) -> str:
+    """"2026-03" -> "März 2026"."""
+    y, mo = m.split("-")
+    return f"{MONTH_NAMES[int(mo) - 1]} {y}"
+
+
+def period_label(selected: list[str], all_months: list[str]) -> str:
+    """The period a figure covers: the whole window, one month, or "k von n Monaten (first bis last)"."""
+    sel = sorted(selected)
+    span = f"{month_label(sel[0])} bis {month_label(sel[-1])}"
+    if set(sel) == set(all_months):
+        return span
+    if len(sel) == 1:
+        return month_label(sel[0])
+    return f"{len(sel)} von {len(all_months)} Monaten ({span})"

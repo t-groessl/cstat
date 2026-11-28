@@ -1,7 +1,7 @@
 import asyncio
 import math
 import pandas as pd
-from loader import TABLES, add_ratios, filter_frame, fmt_pct, kpis, load_bundle, ratios
+from loader import TABLES, add_ratios, filter_frame, fmt_pct, kpis, load_bundle, month_label, period_label, ratios
 
 def test_load_bundle_from_disk(bundle_dir):
     b = asyncio.run(load_bundle(source=bundle_dir))
@@ -22,3 +22,11 @@ def test_ratios_and_kpis():
 def test_kpis_on_empty_frame():
     k = kpis(pd.DataFrame(columns=["n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"]))
     assert k["n_stops"] == 0 and math.isnan(k["mean_delay"]) and fmt_pct(k["share_delayed"]) == "–"
+
+
+def test_month_and_period_labels():
+    months = ["2025-11", "2025-12", "2026-01"]
+    assert month_label("2026-03") == "März 2026"
+    assert period_label(months, months) == "November 2025 bis Januar 2026"
+    assert period_label(["2025-12"], months) == "Dezember 2025"
+    assert period_label(["2026-01", "2025-11"], months) == "2 von 3 Monaten (November 2025 bis Januar 2026)"
