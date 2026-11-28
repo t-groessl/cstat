@@ -143,7 +143,7 @@
     ctl("ramp").style.background = "linear-gradient(90deg," + state.cfg.scale.join(",") + ")";
     ctl("ramp-lab").innerHTML = [stops[0], stops[2], stops[4]]
       .map((x, k) => "<span>" + m.lab(x) + (k === 2 ? "+" : "") + "</span>").join("");
-    const all = ctl("n-all");
+    const all = ctl("scope").querySelector('button[data-v="all"]');
     if (all && state.stations) all.textContent = "Alle " + state.stations.id.length.toLocaleString("de-DE");
   }
 
