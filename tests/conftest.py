@@ -168,7 +168,7 @@ def stations_ndjson(tmp_path) -> Path:
 
 @pytest.fixture
 def bundle_dir(tmp_path, raw_month, raw_change, stations_ndjson) -> Path:
-    """The Task 2-5 pipeline on the fixtures, written as a bundle (min_stops=3, per_month=5, n_major=2)."""
+    """The Task 2-5 pipeline on the fixtures, written as a bundle (min_stops=3, per_month=5)."""
     import duckdb
 
     from etl import aggregate as ag
@@ -179,7 +179,7 @@ def bundle_dir(tmp_path, raw_month, raw_change, stations_ndjson) -> Path:
     interim_dir = tmp_path / "interim"
     build_interim(raw_month, raw_change, interim_dir / "stops-2026-01.parquet", "2026-01", holiday_dates([2026]))
     glob = (interim_dir / "stops-*.parquet").as_posix()
-    stations = build_stations(glob, load_station_index(stations_ndjson), n_major=2)
+    stations = build_stations(glob, load_station_index(stations_ndjson))
     con = duckdb.connect()
     ag.register(con, glob, stations, holiday_table([2026]))
     tables = assemble_tables(con, stations, ["2026-01"], [raw_change], per_month=5, min_stops=3)

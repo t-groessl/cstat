@@ -36,7 +36,7 @@ def assemble_tables(con, stations: pd.DataFrame, months: list[str], change_paths
     return {
         "stops_sample": ag.stops_sample(con, months, per_month),
         "agg_station_month_type": ag.agg_station_month_type(con),
-        "agg_station_hour": ag.agg_station_hour(con),
+        "agg_station_hour_type": ag.agg_station_hour_type(con),
         "agg_major_hour_weekday_type": ag.agg_major_hour_weekday_type(con),
         "agg_hour_weekday_type": ag.agg_hour_weekday_type(con),
         "agg_daily_type": ag.agg_daily_type(con),

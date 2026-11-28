@@ -11,8 +11,9 @@ import pandas as pd
 
 
 def load_station_index(ndjson_path: Path) -> pd.DataFrame:
-    """One row per db-stations id and per additional id: eva_key, name, lat, lon, category, federal_state.
+    """One row per db-stations id and per additional id: eva_key, station_id, name, lat, lon, category, federal_state.
 
+    station_id is the record's main id, so all EVAs of one physical station share it.
     Duplicate keys keep the first: main ids win over additional ids, then file order.
     """
     path = Path(ndjson_path).as_posix()
@@ -21,10 +22,10 @@ def load_station_index(ndjson_path: Path) -> pd.DataFrame:
         select row_number() over () as rn, id, additionalIds, name, location, category, federalState
         from read_ndjson('{path}', maximum_object_size = 4000000)),
     keys as (
-        select cast(id as bigint) as eva_key, 0 as prio, rn, * exclude (rn, id, additionalIds) from s
+        select cast(id as bigint) as eva_key, 0 as prio, rn, cast(id as varchar) as station_id, * exclude (rn, id, additionalIds) from s
         union all
-        select cast(unnest(additionalIds) as bigint), 1, rn, * exclude (rn, id, additionalIds) from s)
-    select eva_key, name, location.latitude as lat, location.longitude as lon,
+        select cast(unnest(additionalIds) as bigint), 1, rn, cast(id as varchar), * exclude (rn, id, additionalIds) from s)
+    select eva_key, station_id, name, location.latitude as lat, location.longitude as lon,
            category::tinyint as category, federalState as federal_state
     from keys
     qualify row_number() over (partition by eva_key order by prio, rn) = 1
@@ -34,11 +35,12 @@ def load_station_index(ndjson_path: Path) -> pd.DataFrame:
     return df
 
 
-def build_stations(interim_glob: str, index: pd.DataFrame, n_major: int = 100) -> pd.DataFrame:
+def build_stations(interim_glob: str, index: pd.DataFrame) -> pd.DataFrame:
     """The `stations` bundle table over interim rows without class R1.
 
-    name is the most frequent station_name in the data; is_major marks the top n_major
-    stations by n_stops; matched says whether db-stations knows the EVA.
+    name is the most frequent station_name in the data; station_id is the db-stations id
+    (the EVA itself when unmatched); is_major marks DB station categories 1 and 2;
+    matched says whether db-stations knows the EVA.
     """
     con = duckdb.connect()
     con.register("station_index", index)
@@ -47,13 +49,12 @@ def build_stations(interim_glob: str, index: pd.DataFrame, n_major: int = 100) -
         select eva, mode(station_name) as name, count(*) as n_stops
         from read_parquet('{interim_glob}')
         where label_class <> 'R1'
-        group by eva),
-    r as (
-        select *, row_number() over (order by n_stops desc, eva) <= {int(n_major)} as is_major from s)
-    select r.eva, r.name, i.lat, i.lon, i.category, i.federal_state, r.n_stops, r.is_major,
+        group by eva)
+    select s.eva, coalesce(i.station_id, s.eva) as station_id, s.name, i.lat, i.lon, i.category,
+           i.federal_state, s.n_stops, coalesce(i.category in (1, 2), false) as is_major,
            i.eva_key is not null as matched
-    from r left join station_index i on try_cast(r.eva as bigint) = i.eva_key
-    order by r.n_stops desc, r.eva
+    from s left join station_index i on try_cast(s.eva as bigint) = i.eva_key
+    order by s.n_stops desc, s.eva
     """).df()
     con.close()
     df["category"] = df["category"].astype("Int8")

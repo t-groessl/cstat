@@ -1,5 +1,5 @@
 {
-  "built_at": "2026-11-20T10:07:45",
+  "built_at": "2026-11-28T17:51:58",
   "months": [
     "2025-11",
     "2025-12",
@@ -18,19 +18,19 @@
   "tables": {
     "stops_sample": {
       "rows": 600000,
-      "bytes": 15314745
+      "bytes": 15309198
     },
     "agg_station_month_type": {
       "rows": 110420,
       "bytes": 900054
     },
-    "agg_station_hour": {
-      "rows": 120839,
-      "bytes": 1059498
+    "agg_station_hour_type": {
+      "rows": 220821,
+      "bytes": 1545295
     },
     "agg_major_hour_weekday_type": {
-      "rows": 30955,
-      "bytes": 240590
+      "rows": 57134,
+      "bytes": 384756
     },
     "agg_hour_weekday_type": {
       "rows": 8064,
@@ -42,7 +42,7 @@
     },
     "agg_line_route": {
       "rows": 60566,
-      "bytes": 736266
+      "bytes": 736863
     },
     "agg_line_kpi": {
       "rows": 3532,
@@ -50,11 +50,11 @@
     },
     "agg_station_kpi": {
       "rows": 5447,
-      "bytes": 178895
+      "bytes": 178993
     },
     "stations": {
       "rows": 5447,
-      "bytes": 199406
+      "bytes": 224242
     },
     "data_quality": {
       "rows": 12,

@@ -44,8 +44,8 @@ def agg_station_month_type(con) -> pd.DataFrame:
     return _df(con, f"select eva, month, train_category, {MEASURES_SQL} from stops group by all order by all")
 
 
-def agg_station_hour(con) -> pd.DataFrame:
-    return _df(con, f"select eva, hour, {MEASURES_SQL} from stops group by all order by all")
+def agg_station_hour_type(con) -> pd.DataFrame:
+    return _df(con, f"select eva, hour, train_category, {MEASURES_SQL} from stops group by all order by all")
 
 
 def agg_major_hour_weekday_type(con) -> pd.DataFrame:

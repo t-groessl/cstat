@@ -9,7 +9,7 @@ from etl.transform import build_interim, holiday_dates, holiday_table
 def con(raw_month, raw_change, stations_ndjson, tmp_path):
     build_interim(raw_month, raw_change, tmp_path / "stops-2026-01.parquet", "2026-01", holiday_dates([2026]))
     glob = (tmp_path / "stops-*.parquet").as_posix()
-    st = build_stations(glob, load_station_index(stations_ndjson), n_major=2)
+    st = build_stations(glob, load_station_index(stations_ndjson))
     c = duckdb.connect()
     ag.register(c, glob, st, holiday_table([2026]))
     return c
@@ -48,7 +48,6 @@ def test_stops_sample_is_capped_and_deterministic(con):
     assert {"is_major", "station_category", "prev_dep_delay", "line_key", "label_class"} <= set(a.columns)
 
 def test_every_table_has_bundle_columns(con):
-    assert set(ag.agg_station_hour(con).columns) == {"eva", "hour", "n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"}
     assert set(ag.agg_daily_type(con).columns) >= {"date", "month", "weekday", "is_holiday_national", "train_category", "n_valid"}
     assert set(ag.agg_station_kpi(con).columns) >= {"eva", "name", "is_major", "category", "p50_delay", "p90_delay"}
 
@@ -57,3 +56,11 @@ def test_measures_are_integers(con):
     for df in (ag.agg_station_month_type(con), ag.agg_line_route(con, min_stops=3), ag.data_quality(con, ["2026-01"])):
         for col in {"n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled", "n_stale"} & set(df.columns):
             assert pd.api.types.is_integer_dtype(df[col]), col
+
+
+def test_station_hour_type(con):
+    df = ag.agg_station_hour_type(con)
+    assert set(df.columns) == {"eva", "hour", "train_category", "n_stops", "n_valid", "sum_delay", "n_delayed", "n_canceled"}
+    assert df.n_stops.sum() == 12
+    row = df.set_index(["eva", "hour", "train_category"]).loc[("08000284", 8, "Regionalverkehr")]
+    assert row.n_stops == 2 and row.n_valid == 1 and row.sum_delay == 10
