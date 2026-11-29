@@ -34,11 +34,11 @@ Danach http://127.0.0.1:8000 im Browser öffnen.
 
 ## Online-Version
 
-**https://t-groessl.github.io/zugverspaetung-eda/** (wird nach jedem Push auf `main` neu gebaut)
+**https://t-groessl.github.io/cstat/** (wird nach jedem Push auf `main` neu gebaut)
 
 Die Online-Version ist derselbe Code wie die lokale App, läuft aber vollständig im Browser
 ([Shinylive](https://shiny.posit.co/py/docs/shinylive.html): Python über WebAssembly, kein Server).
-Der erste Aufruf lädt Python und die Pakete (ca. 100 MB) und dauert je nach Verbindung 15–60 Sekunden;
+Der erste Aufruf lädt Python und die Pakete (ca. 100 MB) und dauert je nach Verbindung bis zu einer Minute;
 danach kommen die Dateien aus dem Browser-Cache. Die Hintergrundkarte kommt von
 [OpenFreeMap](https://openfreemap.org/) und braucht eine Internetverbindung.
 
