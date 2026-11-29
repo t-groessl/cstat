@@ -32,6 +32,26 @@ shiny run app/app.py
 
 Danach http://127.0.0.1:8000 im Browser öffnen.
 
+## Online-Version
+
+**https://t-groessl.github.io/zugverspaetung-eda/** (wird nach jedem Push auf `main` neu gebaut)
+
+Die Online-Version ist derselbe Code wie die lokale App, läuft aber vollständig im Browser
+([Shinylive](https://shiny.posit.co/py/docs/shinylive.html): Python über WebAssembly, kein Server).
+Der erste Aufruf lädt Python und die Pakete (ca. 100 MB) und dauert je nach Verbindung 15–60 Sekunden;
+danach kommen die Dateien aus dem Browser-Cache. Die Hintergrundkarte kommt von
+[OpenFreeMap](https://openfreemap.org/) und braucht eine Internetverbindung.
+
+Die lokale App (oben) bleibt der vorgesehene Weg: Sie startet schneller und rechnet Filterwechsel schneller.
+
+Die Seite lokal bauen und ansehen:
+
+```bash
+uv run shinylive export app site
+mkdir -p site/data && cp data/processed/*.parquet data/processed/manifest.json site/data/
+uv run python -m http.server 8080 -d site
+```
+
 ## Daten neu aufbereiten (nur Entwicklung)
 
 Die Rohdaten liegen als monatliche Parquet-Dateien `data-YYYY-MM.parquet` vor (2024-07 bis 2025-10: ~100 größte

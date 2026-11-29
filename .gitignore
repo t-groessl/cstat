@@ -29,3 +29,6 @@ docs/api-specs/
 
 # Local Claude Code config (launch.json for previews)
 .claude/
+
+# Shinylive export (built by the Pages workflow)
+site/
