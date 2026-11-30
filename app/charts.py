@@ -26,6 +26,7 @@ def base_layout(fig: go.Figure, title: str | None = None) -> go.Figure:
         template="plotly_white",
         font=dict(family=FONT_FAMILY, size=13, color=INK),
         separators=",.",
+        dragmode=False,  # drag-zoom swallows swipes on phones; zoom stays available in the toolbar
         margin=dict(l=48, r=16, t=48 if title else 16, b=40),
         hoverlabel=dict(font_family=FONT_FAMILY, bgcolor="#ffffff", bordercolor=RULE, font_color=INK),
         legend=dict(font=dict(color=INK_2)),
