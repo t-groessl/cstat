@@ -19,6 +19,7 @@ TABLES: list[str] = [
 ]
 CATEGORIES = ["Fernverkehr", "Regionalverkehr", "S-Bahn", "Bus/SEV"]
 DELAY_THRESHOLD = 6  # minutes; a stop counts as "verspätet" from here on
+MIN_VALID = 20  # ratios from fewer valid stops are not shown as results
 WEEKDAY_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
 MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August",
                "September", "Oktober", "November", "Dezember"]

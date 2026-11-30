@@ -79,6 +79,21 @@ input[type=checkbox]:focus, input[type=radio]:focus {
   border-color: var(--ink-2) !important;
 }
 
+/* chart tabs: the page fills the window, so the tab itself scrolls and the cards keep their height */
+.tab-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.tab-pane:has(> .tab-scroll) { padding: 16px 20px; }
+.tab-scroll .bslib-card { border-color: var(--rule); box-shadow: none; }
+.tab-scroll .card-header { background: none; border-bottom: 0; font-weight: 650; padding-bottom: 0; }
+.tab-scroll .card-footer { background: none; border-top: 0; font-size: 12px; color: var(--ink-2); padding-top: 0; }
+.tab-scroll .card-body { padding: 4px 16px 8px; }
+@media (max-width: 575px) { /* charts keep a readable width and scroll sideways inside their card */
+  .tab-scroll .card-body { overflow-x: auto; }
+  .tab-scroll .shiny-ipywidget-output { min-width: 540px; }
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.card-head .shiny-input-container { width: auto; margin: 0; font-weight: 400; }
+.card-head .form-check { margin: 0; min-height: 0; }
+
 /* ---------- Karte: layout A, panels float over a full-bleed map ---------- */
 .tab-pane:has(> #map-stage) { padding: 0; }
 #map-stage { position: relative; flex: 1 1 auto; min-height: 480px; background: var(--ballast); overflow: hidden; }

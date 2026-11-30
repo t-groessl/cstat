@@ -8,6 +8,7 @@ exactly like the real files.
 from datetime import datetime
 from pathlib import Path
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -187,3 +188,21 @@ def bundle_dir(tmp_path, raw_month, raw_change, stations_ndjson) -> Path:
     sizes = write_bundle(tables, out)
     write_manifest(out, ["2026-01"], 15, sizes, {k: len(v) for k, v in tables.items()}, {"count": 1, "stops": 4})
     return out
+
+
+@pytest.fixture
+def tiny_ratios() -> pd.DataFrame:
+    """Ratio frame for the Zeitmuster charts: 8 distinct (hour, weekday) pairs, 2 categories, months and dates."""
+    df = pd.DataFrame({
+        "hour": [6, 7, 8, 9, 16, 17, 18, 19],
+        "weekday": [1, 2, 3, 4, 5, 6, 7, 1],
+        "train_category": ["Fernverkehr", "S-Bahn"] * 4,
+        "month": ["2025-12"] * 4 + ["2026-01"] * 4,
+        "date": pd.to_datetime(["2025-12-25"] * 4 + ["2026-01-02"] * 4),
+        "is_holiday_national": [True] * 4 + [False] * 4,
+        "n_stops": 120, "n_valid": 100, "sum_delay": range(100, 900, 100),
+        "n_delayed": range(5, 45, 5), "n_canceled": 6})
+    df["mean_delay"] = df.sum_delay / df.n_valid
+    df["share_delayed"] = df.n_delayed / df.n_valid
+    df["share_canceled"] = df.n_canceled / df.n_stops
+    return df

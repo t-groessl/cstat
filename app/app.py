@@ -10,10 +10,12 @@ import plotly.graph_objects as go
 from shiny import reactive, render, req
 from shiny.types import SilentException
 from shiny.express import app_opts, input, session, ui
+from shinywidgets import render_widget
 
-from charts import DELAY_SCALE, RULE, empty_figure
+from charts import (DELAY_SCALE, RULE, VALUE_LABELS, boxplot_by_category, daily_line, delay_histogram, empty_figure,
+                    heatmap_hour_weekday, line_by_month)
 from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
-                    month_label, period_label)
+                    month_label, period_label, ratios)
 from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, share_color, station_hours,
                      station_points, stations_payload)
 
@@ -248,7 +250,80 @@ with ui.nav_panel("Karte"):
                 ui.input_action_button("open_profile", "Ganzes Profil öffnen", class_="card-open")
     ui.include_js(HERE / "www" / "map.js", method="inline")
 
-for _title in ["Zeitmuster", PROFILE_TAB, "Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
+# ---------- Zeitmuster ----------
+@reactive.calc
+def sample_delays() -> pd.DataFrame:
+    """Sampled stops with a reported delay for the current filters (kept apart from the chart switches)."""
+    s = filter_frame(tables()["stops_sample"], months_selected(), categories_selected())
+    return s.loc[s["arr_delay"].notna(), ["train_category", "arr_delay"]]
+
+
+def filtered(table: str) -> pd.DataFrame:
+    return filter_frame(tables()[table], months_selected(), categories_selected())
+
+
+@reactive.calc
+def filtered_daily() -> pd.DataFrame:
+    return ratios(filtered("agg_daily_type"), ["date", "is_holiday_national", "train_category"])
+
+
+with ui.nav_panel("Zeitmuster"):
+    with ui.div(class_="tab-scroll"):
+        ui.input_radio_buttons("time_value", "Kennzahl", VALUE_LABELS, inline=True)
+        with ui.layout_columns(col_widths={"sm": 12, "lg": [7, 5]}, fill=False):
+            with ui.card(full_screen=True, height="400px"):
+                ui.card_header("Wann im Tag und in der Woche?")
+
+                @render_widget
+                def time_heatmap():
+                    return figure_or_placeholder(
+                        ratios(filtered("agg_hour_weekday_type"), ["hour", "weekday"]),
+                        lambda d: heatmap_hour_weekday(d, input.time_value()))
+
+            with ui.card(full_screen=True, height="400px"):
+                ui.card_header("Verlauf über die Monate")
+
+                @render_widget
+                def time_months():
+                    return figure_or_placeholder(
+                        ratios(month_type(), ["month", "train_category"]),
+                        lambda d: line_by_month(d, input.time_value()))
+
+        with ui.layout_columns(col_widths={"sm": 12, "lg": [7, 5]}, fill=False):
+            with ui.card(full_screen=True, height="420px"):
+                with ui.card_header(class_="card-head"):
+                    ui.span("Wie verteilen sich die Verspätungen?")
+                    ui.input_switch("hist_log", "Logarithmische y-Achse", True)
+
+                @render_widget
+                def time_hist():
+                    log_y = input.hist_log()
+                    return figure_or_placeholder(sample_delays(), lambda d: delay_histogram(d["arr_delay"], log_y))
+
+                with ui.card_footer():
+
+                    @render.text
+                    def sample_note():
+                        n = f"{len(sample_delays()):,}".replace(",", ".")
+                        return f"Stichprobe: {n} Halte mit gemeldeter Ankunft (je Monat gleich viele Halte gezogen)"
+
+            with ui.card(full_screen=True, height="420px"):
+                ui.card_header("Verspätung je Zugkategorie")
+
+                @render_widget
+                def time_box():
+                    return figure_or_placeholder(sample_delays(), boxplot_by_category)
+
+                ui.card_footer("Gleiche Stichprobe wie links")
+
+        with ui.card(full_screen=True, height="400px"):
+            ui.card_header("Tag für Tag")
+
+            @render_widget
+            def time_daily():
+                return figure_or_placeholder(filtered_daily(), lambda d: daily_line(d, input.time_value()))
+
+for _title in [PROFILE_TAB, "Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
     with ui.nav_panel(_title):
         ui.p("Folgt.")
 
