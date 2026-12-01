@@ -27,6 +27,8 @@ def base_layout(fig: go.Figure, title: str | None = None) -> go.Figure:
         font=dict(family=FONT_FAMILY, size=13, color=INK),
         separators=",.",
         dragmode=False,  # drag-zoom swallows swipes on phones; zoom stays available in the toolbar
+        modebar=dict(remove=["pan", "select", "lasso", "zoomin", "zoomout", "autoscale"], bgcolor="rgba(0,0,0,0)",
+                     color=INK_3, activecolor=INK),
         margin=dict(l=48, r=16, t=48 if title else 16, b=40),
         hoverlabel=dict(font_family=FONT_FAMILY, bgcolor="#ffffff", bordercolor=RULE, font_color=INK),
         legend=dict(font=dict(color=INK_2)),
@@ -93,7 +95,8 @@ def _line_layout(fig: go.Figure, value: str, x_title: str) -> go.Figure:
     base_layout(fig)
     fig.update_xaxes(title_text=x_title, showgrid=False)
     fig.update_yaxes(title_text=VALUE_LABELS.get(value, value), tickformat=_tickformat(value), rangemode="tozero")
-    fig.update_layout(hovermode="x unified", margin=dict(l=56, r=112 if fig.layout.annotations else 16, t=44, b=44),
+    # legends wrap at the plot width, so the right margin (end labels, or at least the toolbar) keeps both apart
+    fig.update_layout(hovermode="x unified", margin=dict(l=56, r=112 if fig.layout.annotations else 88, t=44, b=44),
                       legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
     return fig
 
