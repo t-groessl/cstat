@@ -271,7 +271,7 @@ def filtered_daily() -> pd.DataFrame:
 with ui.nav_panel("Zeitmuster"):
     with ui.div(class_="tab-scroll"):
         ui.input_radio_buttons("time_value", "Kennzahl", VALUE_LABELS, inline=True)
-        with ui.layout_columns(col_widths={"sm": 12, "lg": [7, 5]}, fill=False):
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
             with ui.card(full_screen=True, height="400px"):
                 ui.card_header("Wann im Tag und in der Woche?")
 
@@ -290,7 +290,7 @@ with ui.nav_panel("Zeitmuster"):
                         ratios(month_type(), ["month", "train_category"]),
                         lambda d: line_by_month(d, input.time_value()))
 
-        with ui.layout_columns(col_widths={"sm": 12, "lg": [7, 5]}, fill=False):
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
             with ui.card(full_screen=True, height="420px"):
                 with ui.card_header(class_="card-head"):
                     ui.span("Wie verteilen sich die Verspätungen?")

@@ -94,7 +94,7 @@ def _line_layout(fig: go.Figure, value: str, x_title: str) -> go.Figure:
     fig.update_xaxes(title_text=x_title, showgrid=False)
     fig.update_yaxes(title_text=VALUE_LABELS.get(value, value), tickformat=_tickformat(value), rangemode="tozero")
     fig.update_layout(hovermode="x unified", margin=dict(l=56, r=112 if fig.layout.annotations else 16, t=44, b=44),
-                      legend=dict(orientation="h", x=0, y=1.02, xanchor="left", yanchor="bottom"))
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
     return fig
 
 
@@ -134,7 +134,7 @@ def line_by_month(df: pd.DataFrame, value: str) -> go.Figure:
     _line_layout(fig, value, "Monat")
     fig.update_xaxes(type="category", categoryorder="array", categoryarray=list(labels.values()),
                      tickvals=list(labels.values()), ticktext=[v.replace(" ", "<br>") for v in labels.values()],
-                     tickangle=0, range=[-0.5, len(labels) - 0.5])
+                     tickangle=0, tickfont_size=11, range=[-0.5, len(labels) - 0.5])
     return fig
 
 
