@@ -34,6 +34,7 @@ ui.head_content(
     ui.tags.link(rel="stylesheet", href="maplibre-gl.css"),
     ui.tags.script(src="maplibre-gl.js"),
     ui.include_css(HERE / "www" / "style.css"),
+    ui.include_js(HERE / "www" / "widgets.js", method="inline"),
 )
 
 bundle = reactive.value(None)
