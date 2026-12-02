@@ -191,3 +191,39 @@ def test_association_charts_survive_widget_serialisation():
         _widget_json(woe_bars(woe_iv(f["station_category"], f["delayed"])[0]))
         _widget_json(mosaic(contingency(f, "month"), "Monat"))
         _widget_json(scatter_prev_delay(f))
+
+
+# ---------- Cluster ----------
+def _clustered(n: int = 30):
+    import numpy as np
+    rng = np.random.default_rng(1)
+    names = [f"S{i}" for i in range(n)]
+    profiles = pd.DataFrame(rng.random((n, 24)) * 0.3, index=names, columns=list(range(24)))
+    labels = pd.Series(np.arange(n) % 5, index=names)
+    return profiles, labels
+
+
+def test_cluster_charts():
+    from charts import CLUSTER_COLORS, MAP_STYLE, cluster_map, cluster_profiles, pca_scatter
+    profiles, labels = _clustered()
+    pts = pd.DataFrame({"pc1": range(30), "pc2": range(30), "cluster": labels.to_numpy(), "name": labels.index})
+    fig = pca_scatter(pts)
+    assert len(fig.data) == 5 and fig.data[4].marker.color == CLUSTER_COLORS[4] and fig.data[4].marker.symbol != fig.data[0].marker.symbol
+    prof = cluster_profiles(profiles, labels)
+    assert len(prof.data) == 5 and len(prof.data[0].x) == 24
+    assert prof.data[4].line.dash == "dash" and prof.data[1].line.dash == "solid"  # cluster 5 is not colour-only
+    assert cluster_profiles(profiles, labels, "relativ").layout.yaxis.tickformat == "+.0%"
+    geo = pts.assign(lat=51.0, lon=10.0, n_stops=range(1, 31))
+    m = cluster_map(geo)
+    assert m.data[0].type == "scattermapbox" and m.layout.mapbox.style == MAP_STYLE
+    assert {t.name: t.marker.color for t in m.data}["Cluster 2"] == CLUSTER_COLORS[1]  # colour follows the cluster
+
+
+def test_cluster_charts_survive_widget_serialisation():
+    from charts import cluster_map, cluster_profiles, pca_scatter
+    profiles, labels = _clustered()
+    pts = pd.DataFrame({"pc1": range(30), "pc2": range(30), "cluster": labels.to_numpy(), "name": labels.index})
+    _widget_json(pca_scatter(pts))
+    _widget_json(cluster_profiles(profiles, labels))
+    _widget_json(cluster_profiles(profiles, labels, "relativ"))
+    _widget_json(cluster_map(pts.assign(lat=51.0, lon=10.0, n_stops=range(1, 31))))

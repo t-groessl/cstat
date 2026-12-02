@@ -13,13 +13,15 @@ from shiny.express import app_opts, input, session, ui
 from shinywidgets import render_widget
 
 from charts import (ASSOC_METRICS, DELAY_SCALE, RULE, SCATTER_POINTS, SCATTER_X, SCATTER_Y, VALUE_LABELS,
-                    association_bars, boxplot_by_category, daily_line, delay_histogram, empty_figure,
-                    heatmap_hour_weekday, line_by_month, mosaic, parcoords, route_profile, scatter_prev_delay,
-                    station_heatmap, station_mix, station_profile, woe_bars)
+                    association_bars, boxplot_by_category, cluster_map, cluster_name, cluster_profiles, daily_line,
+                    delay_histogram, empty_figure, heatmap_hour_weekday, line_by_month, mosaic, parcoords,
+                    pca_scatter, route_profile, scatter_prev_delay, station_heatmap, station_mix, station_profile,
+                    woe_bars)
+from cluster import cluster_stations, cluster_summary, ensure_sklearn, order_by_share, pca_2d, profile_matrix
 from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
                     month_label, period_label, ratios)
-from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, share_color, station_hours,
-                     station_points, stations_payload)
+from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, physical_stations, share_color,
+                     station_hours, station_points, stations_payload)
 from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
                       station_ranking, station_rows)
 from stats import FACTORS, association_table, contingency, prepare_factors, woe_iv
@@ -595,7 +597,142 @@ with ui.nav_panel("Zusammenhänge"):
             ui.card_header("Was die Maße bedeuten")
             ui.markdown(ASSOC_TEXT)
 
-for _title in ["Cluster", "Datenqualität", "Über"]:
+# ---------- Cluster ----------
+CLUSTER_TAB = "Cluster"
+sklearn_state = reactive.value(None)  # None: not loaded yet, True: ready, str: message for the tab
+
+
+@reactive.effect
+async def _load_sklearn():
+    """Import scikit-learn only when the tab is opened (it costs seconds in the browser)."""
+    if _input_or_none(input.tabs) != CLUSTER_TAB:
+        return
+    with reactive.isolate():
+        if sklearn_state() is True:
+            return
+    sklearn_state.set(await ensure_sklearn())
+
+
+def _cluster_min_stops() -> int:
+    v = _input_or_none(input.cluster_min_stops)
+    return max(int(v), 0) if isinstance(v, (int, float)) else 0
+
+
+@reactive.calc
+def cluster_hours() -> pd.DataFrame:
+    """Hourly measures per EVA for the chosen categories (whole year), with the physical station_id."""
+    h = filter_frame(tables()["agg_station_hour_type"], None, categories_selected())
+    return h.merge(tables()["stations"][["eva", "station_id"]], on="eva", how="inner")
+
+
+@reactive.calc
+def cluster_info() -> pd.DataFrame:
+    """Per station_id: stops, valid and delayed stops for the chosen categories, and the name."""
+    counts = cluster_hours().groupby("station_id")[["n_stops", "n_valid", "n_delayed"]].sum()
+    return counts.join(station_info()[["name"]])
+
+
+@reactive.calc
+def cluster_input() -> pd.DataFrame | str:
+    """Profiles and their PCA (independent of k and method, so changing those only re-clusters), or a message."""
+    state = sklearn_state()
+    if state is None:
+        return "Lade scikit-learn …"
+    if state is not True:
+        return state
+    profiles = profile_matrix(cluster_hours(), _cluster_min_stops(), input.profile_mode(), key="station_id")
+    if len(profiles) < 5:
+        return "Zu wenige Bahnhöfe für diese Auswahl"
+    coords, ratios = pca_2d(profiles)
+    return {"profiles": profiles, "coords": coords, "ratios": ratios}
+
+
+@reactive.calc
+def cluster_result() -> dict | str:
+    """One clustering for all outputs, or the message to show instead."""
+    base = cluster_input()
+    if isinstance(base, str):
+        return base
+    labels = order_by_share(cluster_stations(base["profiles"], input.k(), input.method()), cluster_info())
+    return {**base, "labels": labels, "info": cluster_info()}
+
+
+def _cluster_or_message(build: Callable[[dict], go.Figure]) -> go.Figure:
+    r = cluster_result()
+    return empty_figure(r) if isinstance(r, str) else build(r)
+
+
+with ui.nav_panel(CLUSTER_TAB):
+    with ui.div(class_="tab-scroll"):
+        with ui.layout_columns(col_widths={"sm": 12, "lg": [4, 8], "xxl": [3, 5, 4]}, fill=False):
+            with ui.card():
+                ui.card_header("Bahnhöfe nach Tagesprofil gruppieren")
+                ui.input_slider("k", "Anzahl Cluster", 2, 5, 4, step=1)
+                ui.input_radio_buttons("method", "Verfahren", {"kmeans": "k-Means", "ward": "Hierarchisch (Ward)"})
+                ui.input_radio_buttons("profile_mode", "Profil",
+                                       {"absolut": "absolut", "relativ": "relativ zum Bahnhofsmittel"})
+                ui.input_numeric("cluster_min_stops", "Mindestanzahl gültiger Halte", 5000, min=0, step=1000)
+                ui.card_footer("Profil: Anteil verspäteter Halte je Stunde, ganzes Jahr (der Monatsfilter gilt "
+                               "hier nicht). Stunden mit weniger als 20 Halten zählen mit dem Bahnhofsmittel.")
+
+            with ui.card(full_screen=True, height="440px"):
+                with ui.card_header():
+
+                    @render.text
+                    def pca_title():
+                        r = cluster_result()
+                        if isinstance(r, str):
+                            return "Hauptkomponenten"
+                        p1, p2 = (f"{x:.0%}".replace(".", ",") for x in r["ratios"])
+                        return f"Hauptkomponenten (erklären {p1} und {p2} der Streuung)"
+
+                @render_widget
+                def pca_chart():
+                    def build(r):
+                        pts = r["coords"].assign(cluster=r["labels"], name=r["info"]["name"].reindex(r["coords"].index))
+                        return pca_scatter(pts)
+                    return _cluster_or_message(build)
+
+            with ui.card(full_screen=True, height="440px"):
+                ui.card_header("Mittleres Tagesprofil je Cluster")
+
+                @render_widget
+                def cluster_profile_chart():
+                    return _cluster_or_message(
+                        lambda r: cluster_profiles(r["profiles"], r["labels"], input.profile_mode()))
+
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
+            with ui.card(full_screen=True, height="520px"):
+                ui.card_header("Wo liegen die Cluster?")
+
+                @render_widget
+                def cluster_map_chart():
+                    def build(r):
+                        geo = physical_stations(tables()["stations"]).set_index("station_id")[["lat", "lon"]]
+                        d = geo.join(r["info"][["name", "n_stops"]], how="inner").join(r["labels"], how="inner")
+                        return cluster_map(d.reset_index())
+                    return _cluster_or_message(build)
+
+                ui.card_footer("Kreisgröße: Halte im Jahr. Der Tooltip nennt den Cluster. Bahnhöfe ohne Koordinaten "
+                               "fehlen auf der Karte.")
+
+            with ui.card(full_screen=True):
+                ui.card_header("Die Cluster im Überblick")
+
+                @render.data_frame
+                def cluster_table():
+                    r = cluster_result()
+                    req(not isinstance(r, str))
+                    s = cluster_summary(r["profiles"], r["labels"], r["info"])
+                    s = s.assign(cluster=s["cluster"].map(cluster_name), share_delayed=(s["share_delayed"] * 100).round(1))
+                    s = s.rename(columns={"cluster": "Cluster", "n_stations": "Bahnhöfe",
+                                          "share_delayed": "Anteil verspätet (%)", "examples": "Größte Bahnhöfe"})
+                    return render.DataGrid(s, summary=False)
+
+                ui.card_footer("Die Nummern folgen dem Anteil verspäteter Halte: Cluster 1 ist der pünktlichste, "
+                               "auch nach einem Wechsel von Anzahl, Verfahren oder Profil.")
+
+for _title in ["Datenqualität", "Über"]:
     with ui.nav_panel(_title):
         ui.p("Folgt.")
 

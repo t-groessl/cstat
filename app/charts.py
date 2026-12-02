@@ -432,3 +432,84 @@ def scatter_prev_delay(df: pd.DataFrame) -> go.Figure:
     fig.update_layout(margin=dict(l=56, r=16, t=44, b=44),
                       legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
     return fig
+
+
+# ---------- Cluster ----------
+# Clusters are identities that can sit next to any other one (scatter, map), so the palette is checked
+# all-pairs: slots 1, 3, 4 and 6 of the default palette pass (validator 2026-12-02); no set of six slots
+# does. A fifth cluster (slot 5) is in the CVD 6-8 band against aqua, so it also gets its own marker symbol
+# (scatter) and a dashed line (profiles); on the map it relies on hover and the summary table.
+CLUSTER_COLORS: list[str] = ["#2a78d6", "#1baf7a", "#eda100", "#008300", "#e87ba4"]
+CLUSTER_SYMBOLS: list[str] = ["circle", "square", "diamond", "triangle-up", "cross"]
+CLUSTER_DASH: list[str] = ["solid", "solid", "solid", "solid", "dash"]
+MAP_CENTER = dict(lat=51.1, lon=10.4)
+MAP_STYLE = "https://tiles.openfreemap.org/styles/positron"  # same background as the Karte tab, no key
+
+
+def cluster_name(c: int) -> str:
+    return f"Cluster {int(c) + 1}"
+
+
+def pca_scatter(df: pd.DataFrame) -> go.Figure:
+    """Stations in the plane of the first two principal components, one trace per cluster."""
+    fig = go.Figure()
+    for c in sorted(df["cluster"].unique()):
+        d = df[df["cluster"] == c]
+        fig.add_trace(go.Scatter(
+            x=d["pc1"].to_numpy(float), y=d["pc2"].to_numpy(float), mode="markers", name=cluster_name(c),
+            text=d["name"].astype(str).tolist(),
+            marker=dict(size=8, color=CLUSTER_COLORS[c], symbol=CLUSTER_SYMBOLS[c], opacity=0.75,
+                        line=dict(width=1, color="#ffffff")),
+            hovertemplate=f"%{{text}}<br>{cluster_name(c)}<extra></extra>"))
+    base_layout(fig)
+    fig.update_xaxes(title_text="Hauptkomponente 1", zeroline=False)
+    fig.update_yaxes(title_text="Hauptkomponente 2", zeroline=False)
+    fig.update_layout(margin=dict(l=56, r=16, t=44, b=44),
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
+    return fig
+
+
+def cluster_profiles(profiles: pd.DataFrame, labels: pd.Series, mode: str = "absolut") -> go.Figure:
+    """Mean profile over the day per cluster; names at the line ends when they do not collide."""
+    fig, ends = go.Figure(), []
+    relative = mode == "relativ"
+    hours = list(range(24))
+    for c in sorted(labels.unique()):
+        members = profiles[labels.reindex(profiles.index) == c]
+        mean = members.mean(axis=0).reindex(hours).to_numpy(float)
+        name = cluster_name(c)
+        ends.append((name, 23, float(mean[-1])))
+        fig.add_trace(go.Scatter(
+            x=hours, y=mean, mode="lines", name=name,
+            line=dict(color=CLUSTER_COLORS[c], width=2, dash=CLUSTER_DASH[c]),
+            hovertemplate=f"{name}, %{{x}} Uhr<br><b>%{{y:{'+.1%' if relative else '.1%'}}}</b><extra></extra>"))
+    top = max(abs(v) for t in fig.data for v in t.y)
+    _end_labels(fig, ends, top if not relative else 2 * top)
+    base_layout(fig)
+    fig.update_xaxes(title_text="Stunde", tickvals=list(range(0, 24, 3)), showgrid=False, range=[-0.5, 23.5])
+    if relative:
+        fig.update_yaxes(title_text="Abweichung vom Bahnhofsmittel", tickformat="+.0%", zeroline=True,
+                         zerolinecolor=INK_3)
+    else:
+        fig.update_yaxes(title_text="Anteil verspätet", tickformat=".0%", rangemode="tozero")
+    fig.update_layout(hovermode="x unified", margin=dict(l=64, r=88, t=44, b=44),
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
+    return fig
+
+
+def cluster_map(df: pd.DataFrame) -> go.Figure:
+    """Stations on a plotly map (OpenFreeMap positron; carto-positron now draws an API-key watermark), colour = cluster, size = stops."""
+    import plotly.express as px
+    d = df.assign(Cluster=df["cluster"].map(cluster_name))
+    names = [cluster_name(c) for c in sorted(df["cluster"].unique())]
+    fig = px.scatter_mapbox(
+        d, lat="lat", lon="lon", color="Cluster", size="n_stops", size_max=14, zoom=5, center=MAP_CENTER,
+        hover_name="name", hover_data={"Cluster": True, "n_stops": ":,", "lat": False, "lon": False},
+        labels={"n_stops": "Halte"}, mapbox_style=MAP_STYLE, category_orders={"Cluster": names},
+        color_discrete_map={cluster_name(c): CLUSTER_COLORS[c] for c in range(len(CLUSTER_COLORS))})
+    fig.update_traces(marker_sizemin=3)
+    base_layout(fig)
+    fig.update_layout(dragmode="pan", margin=dict(l=0, r=0, t=0, b=0),  # a map is panned; zoom by wheel
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", bgcolor="rgba(255,255,255,0.85)",
+                                  title_text=""))
+    return fig
