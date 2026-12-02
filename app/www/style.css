@@ -89,11 +89,19 @@ input[type=checkbox]:focus, input[type=radio]:focus {
 @media (max-width: 575px) { /* charts keep a readable width and scroll sideways inside their card */
   .tab-scroll .card-body { overflow-x: auto; }
   .tab-scroll .shiny-ipywidget-output { min-width: 540px; }
+  /* Controls in the header stack on phones; the card grows instead of squeezing the chart. */
+  .tab-scroll .bslib-card:has(.card-head .shiny-input-container) { height: auto !important; }
+  .tab-scroll .bslib-card:has(.card-head .shiny-input-container) .shiny-ipywidget-output { height: 280px; flex: none; }
+  .tab-scroll #parcoords_chart { min-width: 860px; height: 380px; } /* seven axis labels need the width */
 }
 .js-plotly-plot .modebar-btn.plotlyjsicon { display: none; }
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .card-head .shiny-input-container { width: auto; margin: 0; font-weight: 400; }
 .card-head .form-check { margin: 0; min-height: 0; }
+.card-head .shiny-input-container:has(.selectize-control) { width: min(100%, 300px); }
+.card-head .shiny-input-container:has(input[type=number]) { width: 180px; }
+.card-head .control-label { font-size: 12px; color: var(--ink-2); margin-bottom: 2px; }
+.tab-note { margin: 0 0 12px; }
 
 /* ---------- Karte: layout A, panels float over a full-bleed map ---------- */
 .tab-pane:has(> #map-stage) { padding: 0; }

@@ -13,16 +13,34 @@ from shiny.express import app_opts, input, session, ui
 from shinywidgets import render_widget
 
 from charts import (DELAY_SCALE, RULE, VALUE_LABELS, boxplot_by_category, daily_line, delay_histogram, empty_figure,
-                    heatmap_hour_weekday, line_by_month)
+                    heatmap_hour_weekday, line_by_month, parcoords, route_profile, station_heatmap, station_mix,
+                    station_profile)
 from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
                     month_label, period_label, ratios)
 from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, share_color, station_hours,
                      station_points, stations_payload)
+from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
+                      station_ranking, station_rows)
 
 HERE = Path(__file__).parent
 FONTS = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap"
 MAP_CONFIG = {"scale": DELAY_SCALE, "stops": MAP_STOPS, "grey": NO_DATA_COLOR}
 PROFILE_TAB = "Bahnhöfe & Linien"
+# Shiny's single selectize ignores typing while an item is picked (Backspace first). With 5,400 stations
+# the picker must be searchable right away: the first typed character clears the box without telling
+# Shiny, and leaving it without a new pick puts the old item back.
+TYPE_TO_SEARCH = ui.js_eval("""function () {
+  const s = this;
+  let kept = null;
+  s.$control[0].addEventListener("keydown", (e) => {
+    if (s.isFull() && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      kept = s.getValue();
+      s.clear(true);
+    }
+  }, true);
+  s.on("blur", () => { if (kept !== null && !s.getValue()) s.setValue(kept, true); kept = null; });
+  s.on("item_add", () => { kept = null; });
+}""")
 
 app_opts(static_assets=HERE / "www")
 ui.page_opts(title="Zugverspätungen explorieren", fillable=True, lang="de", id="tabs")
@@ -39,7 +57,6 @@ ui.head_content(
 
 bundle = reactive.value(None)
 selected_station = reactive.value(None)  # station_id shown in the map card
-profile_station = reactive.value(None)  # station_id handed to the Bahnhöfe & Linien tab (Task 13)
 
 
 @reactive.effect
@@ -48,6 +65,8 @@ async def _load():
     bundle.set(b)
     months = b["manifest"]["months"]
     ui.update_selectize("months", choices={m: month_label(m) for m in months}, selected=months)
+    choices = station_choices(b["stations"])
+    ui.update_selectize("station", choices=choices, selected=next(iter(choices)))
 
 
 @reactive.calc
@@ -145,8 +164,10 @@ async def _highlight():
 @reactive.effect
 @reactive.event(input.open_profile)
 def _open_profile():
+    # The picker is set here, in the click event, so opening the same station again after picking
+    # another one in the tab still switches back (a reactive.value would not fire on an equal value).
     if selected_station() is not None:
-        profile_station.set(selected_station())
+        ui.update_selectize("station", selected=selected_station())
         ui.update_navs("tabs", selected=PROFILE_TAB)
 
 
@@ -324,7 +345,143 @@ with ui.nav_panel("Zeitmuster"):
             def time_daily():
                 return figure_or_placeholder(filtered_daily(), lambda d: daily_line(d, input.time_value()))
 
-for _title in [PROFILE_TAB, "Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
+# ---------- Bahnhöfe & Linien ----------
+@reactive.calc
+def station_info() -> pd.DataFrame:
+    return station_names(tables()["stations"]).set_index("station_id")
+
+
+@reactive.calc
+def current_station() -> str:
+    """The picked station_id (silent until the picker is bound and filled)."""
+    sid = req(_input_or_none(input.station))
+    return req(sid if sid in station_info().index else None)
+
+
+@reactive.calc
+def line_kpi() -> pd.DataFrame:
+    return filter_frame(tables()["agg_line_kpi"], None, categories_selected())
+
+
+@reactive.effect
+def _line_choices():
+    """Lines of the selected categories; the current line stays picked while it is still offered."""
+    choices = line_choices(line_kpi())
+    with reactive.isolate():
+        current = _input_or_none(input.line)
+    # An empty dict leaves the old options in the browser, so "no lines" is sent as one empty option.
+    ui.update_selectize("line", choices=choices or {"": ""},
+                        selected=current if current in choices else next(iter(choices), ""))
+
+
+@reactive.calc
+def parcoords_lines() -> tuple[pd.DataFrame, int]:
+    return line_table(line_kpi(), input.parcoords_top())
+
+
+def _min_stops() -> int:
+    """The ranking threshold; an emptied or negative field counts as 0 (all stations)."""
+    v = _input_or_none(input.min_stops)
+    return max(int(v), 0) if isinstance(v, (int, float)) else 0
+
+
+with ui.nav_panel(PROFILE_TAB):
+    with ui.div(class_="tab-scroll"):
+
+        @render.ui
+        def profile_month_note():
+            if not months_filtered():
+                return None
+            return ui.p("Der Monatsfilter gilt hier nur für die Rangliste und den Zugmix; Stundenprofil, "
+                        "Wochenraster und Linien zeigen das ganze Jahr.", class_="note tab-note")
+
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
+            with ui.card(full_screen=True):
+                with ui.card_header(class_="card-head"):
+                    ui.span("Bahnhöfe im Vergleich")
+                    ui.input_numeric("min_stops", "Mindestanzahl Halte", 5000, min=0, step=1000)
+
+                @render.data_frame
+                def station_table():
+                    df = station_ranking(tables()["stations"], month_type(), _min_stops())
+                    return render.DataGrid(df, filters=True, height="560px", summary="Zeilen {start} bis {end} von {total}")
+
+                ui.card_footer(f"Verhältnisse aus weniger als 20 Halten bleiben leer. Halte ab {DELAY_THRESHOLD} min "
+                               "gelten als verspätet.")
+
+            with ui.div():
+                with ui.card(full_screen=True, height="360px"):
+                    with ui.card_header(class_="card-head"):
+                        ui.span("Bahnhofsprofil")
+                        ui.input_selectize("station", "Bahnhof", choices=[],
+                                           options={"placeholder": "Bahnhof suchen …", "onInitialize": TYPE_TO_SEARCH})
+
+                    @render_widget
+                    def station_hours_chart():
+                        hours = filter_frame(tables()["agg_station_hour_type"], None, categories_selected())
+                        return figure_or_placeholder(
+                            station_hour_profile(tables()["stations"], hours, current_station()), station_profile)
+
+                    ui.card_footer("Anteil verspätet nach Stunde (ganzes Jahr), darunter die Halte je Stunde")
+
+                with ui.card(full_screen=True, height="230px"):
+                    ui.card_header("Welche Züge halten hier?")
+
+                    @render_widget
+                    def station_mix_chart():
+                        rows = station_rows(tables()["stations"], month_type(), current_station(), ["train_category"])
+                        return figure_or_placeholder(rows, station_mix)
+
+        with ui.card(full_screen=True, height="400px"):
+            ui.card_header("Wann im Tag und in der Woche?")
+
+            @render_widget
+            def station_week_chart():
+                sid = current_station()
+                if not station_info().loc[sid, "is_major"]:
+                    return empty_figure("Wochenraster nur für große Bahnhöfe (DB-Kategorie 1–2).<br>"
+                                        "Das Stundenprofil oben gilt für alle Wochentage.")
+                week = filter_frame(tables()["agg_major_hour_weekday_type"], None, categories_selected())
+                return figure_or_placeholder(station_rows(tables()["stations"], week, sid, ["hour", "weekday"]),
+                                             station_heatmap)
+
+        with ui.card(full_screen=True, height="440px"):
+            with ui.card_header(class_="card-head"):
+                ui.span("Wie wächst die Verspätung entlang einer Linie?")
+                ui.input_selectize("line", "Linie", choices=[], options={"placeholder": "Linie suchen …", "onInitialize": TYPE_TO_SEARCH})
+
+            @render_widget
+            def route_chart():
+                key = _input_or_none(input.line)
+                if not key or key not in set(line_kpi()["line_key"]):
+                    return empty_figure()
+                return figure_or_placeholder(line_route(tables()["agg_line_route"], key), route_profile)
+
+            ui.card_footer("Eine Linie ist Zugart, Nummer und Ziel. Die Position zählt die Halte ab dem Start; "
+                           "fährt ein Zug an manchen Tagen anders, mischen sich an einer Position mehrere Bahnhöfe "
+                           "(siehe Tooltip). Positionen mit weniger als 20 Halten bleiben leer.")
+
+        with ui.card(full_screen=True, height="480px"):
+            with ui.card_header(class_="card-head"):
+                ui.span("Linien im Vergleich")
+                ui.input_slider("parcoords_top", "Linien (nach Halten)", 20, 300, 100, step=10)
+
+            @render_widget
+            def parcoords_chart():
+                lines, _ = parcoords_lines()
+                return figure_or_placeholder(lines, parcoords)
+
+            with ui.card_footer():
+
+                @render.text
+                def parcoords_note():
+                    _, dropped = parcoords_lines()
+                    note = "Jede Linie im Bild ist eine Zuglinie; Ziehen auf einer Achse filtert."
+                    if dropped:
+                        note += f" {dropped} Linien ohne vollständige Werte ausgelassen."
+                    return note
+
+for _title in ["Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
     with ui.nav_panel(_title):
         ui.p("Folgt.")
 

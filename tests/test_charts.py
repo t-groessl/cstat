@@ -85,3 +85,45 @@ def test_lines_skip_categories_without_data():
                       "n_valid": [500, 0], "share_delayed": [0.1, float("nan")]})
     assert [t.name for t in line_by_month(d, "share_delayed").data] == ["S-Bahn"]
     assert [t.name for t in daily_line(d).data] == ["S-Bahn", "Bundesweiter Feiertag"]
+
+
+def test_station_and_line_charts():
+    from charts import parcoords, route_profile, station_mix, station_profile
+    prof = pd.DataFrame({"hour": range(24), "n_valid": [10] * 24, "share_delayed": [0.1] * 24, "mean_delay": [2.0] * 24})
+    assert len(station_profile(prof).data) == 2
+    mix = pd.DataFrame({"train_category": ["S-Bahn", "Fernverkehr"], "n_stops": [100, 10], "share_delayed": [0.1, 0.4]})
+    assert station_mix(mix).data[0].orientation == "h"
+    route = pd.DataFrame({"route_pos": [2, 3], "station_name": ["A", "B"], "n_valid": [5, 5], "mean_delay": [1.0, 2.0], "p50_delay": [1, 2], "p90_delay": [3, 4]})
+    assert route_profile(route).layout.xaxis.title.text == "Position im Laufweg"
+    kpi = pd.DataFrame({"line_key": ["RE 1 -> X"], "n_stops": [10], "mean_delay": [2.0], "p50_delay": [1.0], "p90_delay": [5.0], "share_delayed": [0.2], "share_canceled": [0.01], "delay_gain": [1.5]})
+    assert parcoords(kpi).data[0].type == "parcoords"
+
+
+def test_station_charts_keep_one_axis_per_panel():
+    from charts import station_mix, station_profile
+    prof = pd.DataFrame({"hour": range(24), "n_valid": [10] * 24, "share_delayed": [0.1] * 24})
+    layout = station_profile(prof).layout
+    assert layout.yaxis.overlaying is None and layout.yaxis2.overlaying is None
+    mix = pd.DataFrame({"train_category": ["S-Bahn", "Fernverkehr"], "n_stops": [100, 10], "n_valid": [90, 9],
+                        "share_delayed": [0.1, 0.4]})
+    assert list(station_mix(mix).data[0].y) == ["S-Bahn", "Fernverkehr"]  # Fernverkehr on top
+
+
+def test_heatmap_with_empty_cells_survives_widget_serialisation():
+    """An empty hour x weekday cell (a station without stops then) must not reach json.dumps as NaN,
+    which ends the Shiny session."""
+    import ipywidgets
+    from charts import heatmap_hour_weekday
+    from ipywidgets.widgets.widget import _remove_buffers
+    from shinywidgets._serialization import json_packer
+
+    df = pd.DataFrame({"hour": [0, 1], "weekday": [1, 1], "n_valid": [50, 50], "n_delayed": [5, 10],
+                       "sum_delay": [100, 200], "share_delayed": [0.1, 0.2], "mean_delay": [2.0, 4.0]})
+    fig = heatmap_hour_weekday(df, "share_delayed")
+    callback = ipywidgets.widgets.widget.Widget._widget_construction_callback
+    ipywidgets.widgets.widget.Widget._widget_construction_callback = None  # shinywidgets wants a session
+    try:
+        state = go.FigureWidget(fig.data, fig.layout).get_state()
+    finally:
+        ipywidgets.widgets.widget.Widget._widget_construction_callback = callback
+    json_packer(_remove_buffers(state)[0])  # as the comm does; raises ValueError on NaN

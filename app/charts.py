@@ -106,8 +106,11 @@ def heatmap_hour_weekday(df: pd.DataFrame, value: str = "share_delayed") -> go.F
     d = df.assign(shown=_shown(df, value))
     grid = dict(index=range(1, 8), columns=range(24))
     z = d.pivot(index="weekday", columns="hour", values="shown").reindex(**grid)
+    # Empty cells as None, not NaN: the widget sends a 2-D z as nested lists through json.dumps,
+    # which rejects NaN and ends the Shiny session (seen at Berlin Ostkreuz).
+    z = [[None if pd.isna(v) else float(v) for v in row] for row in z.to_numpy(dtype=float)]
     fig = go.Figure(go.Heatmap(
-        z=z.to_numpy(dtype=float), x=list(range(24)), y=WEEKDAY_LABELS, xgap=2, ygap=2, colorscale=DELAY_SCALE,
+        z=z, x=list(range(24)), y=WEEKDAY_LABELS, xgap=2, ygap=2, colorscale=DELAY_SCALE,
         colorbar=dict(tickformat=_tickformat(value), thickness=10, outlinewidth=0, tickfont=dict(color=INK_3)),
         hovertemplate=f"%{{y}}, %{{x}} Uhr<br><b>{_hoverformat(value, 'z')}</b><extra></extra>", hoverongaps=False))
     base_layout(fig)
@@ -209,4 +212,97 @@ def daily_line(df: pd.DataFrame, value: str = "share_delayed") -> go.Figure:
     pad = (days["date"].max() - days["date"].min()) * 0.01  # keeps a holiday marker on the first day off the y labels
     fig.update_xaxes(tickformat="%d.%m.%y", hoverformat="%d.%m.%Y",
                      range=[days["date"].min() - pad, days["date"].max() + pad])
+    return fig
+
+
+# ---------- Bahnhöfe & Linien ----------
+def station_profile(df: pd.DataFrame, value: str = "share_delayed") -> go.Figure:
+    """Hours 0-23 of one station: the value on top, valid stops below (two panels, one shared hour axis)."""
+    from plotly.subplots import make_subplots
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.08)
+    fig.add_trace(go.Scatter(x=df["hour"], y=_shown(df, value), mode="lines+markers", connectgaps=False,
+                             name=VALUE_LABELS.get(value, value), line=dict(color=DELAY_SCALE[3], width=2),
+                             marker=dict(size=8, color=DELAY_SCALE[3], line=dict(width=2, color="#ffffff")),
+                             hovertemplate=f"%{{x}} Uhr<br><b>{_hoverformat(value, 'y')}</b><extra></extra>"),
+                  row=1, col=1)
+    fig.add_trace(go.Bar(x=df["hour"], y=df["n_valid"], name="Halte mit Ankunftszeit", marker=dict(color=INK_3),
+                         hovertemplate="%{x} Uhr<br><b>%{y:,} Halte</b><extra></extra>"), row=2, col=1)
+    base_layout(fig)
+    fig.update_layout(showlegend=False, margin=dict(l=64, r=16, t=16, b=44), bargap=0.2)
+    fig.update_yaxes(title_text=VALUE_LABELS.get(value, value), tickformat=_tickformat(value), rangemode="tozero",
+                     row=1, col=1)
+    fig.update_yaxes(title_text="Halte", tickformat=",d", nticks=3, row=2, col=1)
+    fig.update_xaxes(showgrid=False, tickvals=list(range(0, 24, 3)), range=[-0.6, 23.6])
+    fig.update_xaxes(title_text="Stunde", row=2, col=1)
+    return fig
+
+
+def station_heatmap(df: pd.DataFrame) -> go.Figure:
+    """Hour x weekday of one large station (same chart as in Zeitmuster)."""
+    return heatmap_hour_weekday(df, "share_delayed")
+
+
+def station_mix(df: pd.DataFrame) -> go.Figure:
+    """Train categories at one station: stops (left) and share delayed (right), one shared category axis."""
+    from plotly.subplots import make_subplots
+    cats = _categories(df)[::-1]  # first category on top
+    d = df.set_index("train_category").reindex(cats).reset_index()
+    colors = [CATEGORY_COLORS[c] for c in cats]
+    fig = make_subplots(rows=1, cols=2, shared_yaxes=True, horizontal_spacing=0.12,
+                        subplot_titles=("Halte", "Anteil verspätet"))
+    fig.add_trace(go.Bar(y=cats, x=d["n_stops"], orientation="h", marker=dict(color=colors), name="Halte",
+                         hovertemplate="%{y}<br><b>%{x:,} Halte</b><extra></extra>"), row=1, col=1)
+    fig.add_trace(go.Bar(y=cats, x=_shown(d, "share_delayed"), orientation="h", marker=dict(color=colors),
+                         name="Anteil verspätet", hovertemplate="%{y}<br><b>%{x:.1%}</b><extra></extra>"), row=1, col=2)
+    base_layout(fig)
+    fig.update_layout(showlegend=False, margin=dict(l=8, r=16, t=28, b=24), bargap=0.35)
+    fig.update_annotations(font=dict(size=12, color=INK_2))
+    fig.update_xaxes(tickformat=",d", nticks=3, row=1, col=1)
+    fig.update_xaxes(tickformat=".1~%", nticks=3, rangemode="tozero", row=1, col=2)
+    # Room for three rows even with fewer categories, so a single category is not one huge bar.
+    fig.update_yaxes(showgrid=False, ticksuffix=" ", range=[-0.5, max(len(cats), 3) - 0.5])
+    return fig
+
+
+def route_profile(df: pd.DataFrame) -> go.Figure:
+    """Delay along a line: mean per route position, band from median to 90 % quantile; station names on hover."""
+    x = df["route_pos"]
+    custom = list(zip(df["station_name"], df["n_valid"]))
+    band = "rgba(236, 167, 96, 0.35)"  # DELAY_SCALE[0], light
+    fig = go.Figure([
+        go.Scatter(x=x, y=df["p90_delay"], mode="lines", line=dict(width=0), hoverinfo="skip", showlegend=False),
+        go.Scatter(x=x, y=df["p50_delay"], mode="lines", line=dict(width=0), fill="tonexty", fillcolor=band,
+                   name="Median bis 90-%-Quantil", hoverinfo="skip"),
+        go.Scatter(x=x, y=df["mean_delay"], mode="lines+markers", name="Mittlere Verspätung", connectgaps=False,
+                   line=dict(color=DELAY_SCALE[3], width=2),
+                   marker=dict(size=8, color=DELAY_SCALE[3], line=dict(width=2, color="#ffffff")),
+                   customdata=custom,
+                   hovertemplate="%{customdata[0]} (Position %{x})<br><b>Ø %{y:.1f} min</b>"
+                                 "<br>%{customdata[1]:,} Halte mit Ankunftszeit<extra></extra>"),
+    ])
+    base_layout(fig)
+    fig.update_xaxes(title_text="Position im Laufweg", showgrid=False, dtick=5 if len(df) > 25 else 1)
+    fig.update_yaxes(title_text="Ankunftsverspätung (min)", zeroline=True, zerolinecolor=RULE)
+    fig.update_layout(margin=dict(l=56, r=88, t=44, b=44),
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
+    return fig
+
+
+PARCOORDS_LABELS = {"n_stops": "Halte", "mean_delay": "Ø Verspätung (min)", "p50_delay": "Median (min)",
+                    "p90_delay": "90-%-Quantil (min)", "share_delayed": "Anteil verspätet",
+                    "share_canceled": "Ausfälle", "delay_gain": "Zuwachs im Laufweg (min)"}
+
+
+def parcoords(df: pd.DataFrame) -> go.Figure:
+    """One polyline per line over its key figures, coloured by share delayed; axes can be brushed."""
+    fmt = {"n_stops": ",d", "share_delayed": ".0%", "share_canceled": ".0%"}
+    dims = [dict(label=PARCOORDS_LABELS[c], values=df[c], tickformat=fmt.get(c, ",.1f")) for c in PARCOORDS_LABELS]
+    fig = go.Figure(go.Parcoords(
+        dimensions=dims, labelfont=dict(size=12, color=INK_2),
+        # INK_2, not INK_3: plotly draws a dark halo around tick text it considers light.
+        tickfont=dict(size=11, color=INK_2), rangefont=dict(size=11, color=INK_2),
+        line=dict(color=df["share_delayed"], colorscale=DELAY_SCALE, showscale=True,
+                  colorbar=dict(tickformat=".0%", thickness=10, outlinewidth=0, tickfont=dict(color=INK_3)))))
+    base_layout(fig)
+    fig.update_layout(margin=dict(l=56, r=72, t=80, b=24))  # t: room for the toolbar above the axis labels
     return fig
