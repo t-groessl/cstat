@@ -68,7 +68,16 @@ selected_station = reactive.value(None)  # station_id shown in the map card
 
 @reactive.effect
 async def _load():
-    b = await load_bundle()
+    try:
+        b = await load_bundle()
+    except Exception as e:  # e.g. a data file lost three times on a cold load in the browser
+        detail = str(e) if isinstance(e, RuntimeError) else "Die Daten konnten nicht geladen werden."
+        ui.modal_show(ui.modal(
+            ui.p(detail), ui.p("Meist hilft es, die Seite neu zu laden."),
+            title="Daten nicht geladen", easy_close=False,
+            footer=ui.tags.button("Seite neu laden", type="button", class_="btn btn-primary",
+                                  onclick="window.top.location.reload()")))
+        return
     bundle.set(b)
     months = b["manifest"]["months"]
     ui.update_selectize("months", choices={m: month_label(m) for m in months}, selected=months)
@@ -1030,5 +1039,5 @@ with ui.nav_control():
 
         @render.text
         def period():
-            return (f"Gezeigt: {period_label(months_selected(), tables()['manifest']['months'])}. "
+            return (f"Ausgewählt: {period_label(months_selected(), tables()['manifest']['months'])}. "
                     f"Verspätet heißt: Ankunft mindestens {DELAY_THRESHOLD} Minuten nach Plan.")

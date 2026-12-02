@@ -30,3 +30,40 @@ def test_month_and_period_labels():
     assert period_label(months, months) == "November 2025 bis Januar 2026"
     assert period_label(["2025-12"], months) == "Dezember 2025"
     assert period_label(["2026-01", "2025-11"], months) == "2 von 3 Monaten (November 2025 bis Januar 2026)"
+
+
+def test_browser_fetch_retries_after_a_reset(monkeypatch):
+    """A connection reset on one data file must not stop the app: the fetch is tried again."""
+    import sys
+    import types
+
+    import loader
+
+    calls = []
+
+    class Resp:
+        def __init__(self, status, body=b"x"):
+            self.status, self.body = status, body
+
+        async def bytes(self):
+            return self.body
+
+    async def pyfetch(url):
+        calls.append(url)
+        if url.endswith("flaky") and len(calls) == 1:
+            raise OSError("net::ERR_CONNECTION_RESET")
+        return Resp(404 if url.endswith("missing") else 200)
+
+    http = types.ModuleType("pyodide.http")
+    http.pyfetch = pyfetch
+    monkeypatch.setitem(sys.modules, "pyodide", types.ModuleType("pyodide"))
+    monkeypatch.setitem(sys.modules, "pyodide.http", http)
+    monkeypatch.setattr(loader, "RETRY_DELAY_S", 0)
+
+    assert asyncio.run(loader._fetch_bytes("u/flaky", "flaky")) == b"x" and len(calls) == 2
+    calls.clear()
+    try:
+        asyncio.run(loader._fetch_bytes("u/missing", "missing"))
+        raise AssertionError("expected an error")
+    except RuntimeError as e:
+        assert "missing" in str(e) and len(calls) == 1  # a 404 is final, no retry

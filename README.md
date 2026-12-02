@@ -36,7 +36,8 @@ Mit [uv](https://docs.astral.sh/uv/) (empfohlen, installiert Python und Pakete a
 uv run shiny run app/app.py
 ```
 
-Ohne uv (Python ≥ 3.11 vorausgesetzt; getestet mit 3.12 und 3.13, alle Pakete kommen als fertige Wheels):
+Ohne uv (Python 3.11 bis 3.13; getestet mit 3.12 und 3.13. Für Windows, macOS ab 12 und Linux gibt es alle
+Pakete als fertige Wheels, es wird nichts kompiliert. Für Python 3.14 fehlt duckdb 1.1.2):
 
 ```bash
 python -m venv .venv
@@ -54,9 +55,9 @@ Danach http://127.0.0.1:8000 im Browser öffnen.
 Die Online-Version ist derselbe Code wie die lokale App, läuft aber vollständig im Browser
 ([Shinylive](https://shiny.posit.co/py/docs/shinylive.html): Python über WebAssembly, kein Server).
 Der erste Aufruf lädt Python und die Pakete (ca. 100 MB) und dauert je nach Verbindung bis zu einer Minute
-(gemessen im Dezember 2026 ohne Cache: 37–56 s); danach kommen die Dateien aus dem Browser-Cache. Vor einer
-Vorführung die Seite also einmal vorher öffnen. Die Hintergrundkarte kommt von
-[OpenFreeMap](https://openfreemap.org/) und braucht eine Internetverbindung.
+(gemessen im Dezember 2026 ohne Cache: 37–57 s); danach kommen die Dateien aus dem Browser-Cache. Vor einer
+Vorführung die Seite also einmal vorher öffnen. Hängt der erste Aufruf länger als zwei Minuten, die Seite neu
+laden. Die Hintergrundkarte kommt von [OpenFreeMap](https://openfreemap.org/) und braucht eine Internetverbindung.
 
 Die lokale App (oben) bleibt der vorgesehene Weg: Sie startet schneller und rechnet Filterwechsel schneller.
 

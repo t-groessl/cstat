@@ -45,13 +45,35 @@ def read_parquet_bytes(b: bytes) -> pd.DataFrame:
     return pd.read_parquet(io.BytesIO(b))
 
 
-async def _fetch(url: str, name: str):
+FETCH_TRIES = 3
+RETRY_DELAY_S = 1.0  # grows with each attempt
+
+
+async def _fetch_bytes(url: str, name: str) -> bytes:
+    """The file's bytes via pyfetch, tried up to FETCH_TRIES times.
+
+    GitHub Pages sometimes resets a connection on a cold load; without a retry one lost data file
+    would stop the whole app. A 404 is final (the file is missing, trying again does not help).
+    """
+    import asyncio
+
     from pyodide.http import pyfetch  # only available in Pyodide
 
-    r = await pyfetch(url)
-    if r.status != 200:
-        raise RuntimeError(f"Datei {name} nicht gefunden ({r.status})")
-    return r
+    last: Exception | None = None
+    for attempt in range(FETCH_TRIES):
+        try:
+            r = await pyfetch(url)
+            status = r.status
+            if status == 200:
+                return await r.bytes()
+        except Exception as e:  # network errors surface as OSError or JsException
+            last, status = e, None
+        if status == 404:
+            raise RuntimeError(f"Datei {name} nicht gefunden (404)")
+        if status is not None:
+            last = RuntimeError(f"Datei {name}: HTTP {status}")
+        await asyncio.sleep(RETRY_DELAY_S * (attempt + 1))
+    raise RuntimeError(f"Die Datei {name} konnte nicht geladen werden.") from last
 
 
 async def load_bundle(source: Path | None = None) -> dict[str, pd.DataFrame | dict]:
@@ -60,10 +82,8 @@ async def load_bundle(source: Path | None = None) -> dict[str, pd.DataFrame | di
         base = base_url() + "/data/"
         bundle: dict[str, pd.DataFrame | dict] = {}
         for name in TABLES:
-            r = await _fetch(f"{base}{name}.parquet", f"{name}.parquet")
-            bundle[name] = read_parquet_bytes(await r.bytes())
-        r = await _fetch(base + "manifest.json", "manifest.json")
-        bundle["manifest"] = json.loads(await r.string())
+            bundle[name] = read_parquet_bytes(await _fetch_bytes(f"{base}{name}.parquet", f"{name}.parquet"))
+        bundle["manifest"] = json.loads((await _fetch_bytes(base + "manifest.json", "manifest.json")).decode("utf-8"))
         return bundle
     src = Path(source) if source is not None else processed_dir()
     bundle = {name: pd.read_parquet(src / f"{name}.parquet") for name in TABLES}
