@@ -13,10 +13,9 @@ import math
 import numpy as np
 import pandas as pd
 
-from charts import DELAY_SCALE
+from charts import DELAY_SCALE, NO_DATA_COLOR
 from loader import MEASURES, MIN_VALID
 
-NO_DATA_COLOR = "#c3c9d0"  # stations below MIN_VALID for the shown value ("zu wenige Daten")
 # Fixed colour stops on DELAY_SCALE per measure, so slider frames and filters stay comparable.
 MAP_STOPS: dict[str, list[float]] = {
     "share": [0.05, 0.12, 0.2, 0.3, 0.45],

@@ -11,8 +11,10 @@ import pandas as pd
 import plotly.graph_objects as go
 
 from loader import CATEGORIES, DELAY_THRESHOLD, MIN_VALID, MONTH_NAMES, WEEKDAY_LABELS
+from stats import TARGET_LABELS
 
 INK, INK_2, INK_3, RULE = "#1d2733", "#4d5866", "#8691a0", "#d8dde3"
+NO_DATA_COLOR = "#c3c9d0"  # values from fewer than MIN_VALID stops ("zu wenige Daten"), map and charts
 FONT_FAMILY = "Archivo, system-ui, sans-serif"
 
 CATEGORY_COLORS: dict[str, str] = dict(zip(CATEGORIES, ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]))
@@ -305,4 +307,128 @@ def parcoords(df: pd.DataFrame) -> go.Figure:
                   colorbar=dict(tickformat=".0%", thickness=10, outlinewidth=0, tickfont=dict(color=INK_3)))))
     base_layout(fig)
     fig.update_layout(margin=dict(l=56, r=72, t=80, b=24))  # t: room for the toolbar above the axis labels
+    return fig
+
+
+# ---------- Zusammenhänge ----------
+ASSOC_METRICS = {"cramers_v": "Cramér's V", "eta2": "η² (Korrelationsverhältnis)", "iv": "Information Value"}
+SCATTER_POINTS = 20_000
+SCATTER_X, SCATTER_Y = (-10, 60), (-10, 90)  # minutes; points beyond are not drawn
+
+
+def association_bars(df: pd.DataFrame, metric: str, highlight: str | None = None) -> go.Figure:
+    """One bar per factor, strongest on top, value at the bar end; the factor shown on the right is darker."""
+    d = df.sort_values(metric, kind="stable")
+    x = d[metric].astype(float).to_numpy()
+    fig = go.Figure(go.Bar(
+        x=x, y=d["label"], orientation="h", text=[f"{v:.3f}".replace(".", ",") for v in x], textposition="outside",
+        textfont=dict(color=INK_2, size=12), cliponaxis=False,
+        marker=dict(color=[INK if f == highlight else INK_3 for f in d["factor"]], line_width=0),
+        customdata=d[["cramers_v", "eta2", "iv"]].astype(float).round(4).to_numpy().tolist(),
+        hovertemplate="%{y}<br>Cramér's V %{customdata[0]:.3f}<br>η² %{customdata[1]:.4f}"
+                      "<br>IV %{customdata[2]:.3f}<extra></extra>"))
+    base_layout(fig)
+    fig.update_xaxes(title_text=ASSOC_METRICS[metric], range=[0, max(float(x.max()), 1e-9) * 1.18], showgrid=False,
+                     showticklabels=False, zeroline=False)
+    fig.update_yaxes(showgrid=False, ticksuffix="  ", tickfont=dict(color=INK_2))
+    fig.update_layout(bargap=0.35, margin=dict(l=8, r=16, t=8, b=40))
+    return fig
+
+
+def woe_bars(df: pd.DataFrame) -> go.Figure:
+    """Weight of evidence per level: red above 0 (delayed more often than overall), blue below.
+
+    Levels with fewer than MIN_VALID stops are drawn grey; their WoE rests on almost nothing."""
+    thin = df["n"] < MIN_VALID
+    colors = [NO_DATA_COLOR if t else (GAIN_SCALE[4] if w > 0 else GAIN_SCALE[0]) for t, w in zip(thin, df["woe"])]
+    fig = go.Figure(go.Bar(
+        x=df["level"].astype(str), y=df["woe"].astype(float).to_numpy(), marker=dict(color=colors, line_width=0),
+        customdata=list(zip(df["n"].astype(int), df["share_delayed"].astype(float))),
+        hovertemplate="%{x}<br><b>WoE %{y:.2f}</b><br>%{customdata[1]:.1%} verspätet"
+                      "<br>%{customdata[0]:,} Halte (Stichprobe)<extra></extra>"))
+    base_layout(fig)
+    fig.update_xaxes(type="category", showgrid=False)
+    fig.update_yaxes(title_text="Weight of Evidence", zeroline=True, zerolinecolor=INK_3, zerolinewidth=1)
+    fig.update_layout(bargap=0.3, margin=dict(l=56, r=16, t=16, b=44))
+    return fig
+
+
+def _spaced_ticks(centers: list[float], labels: list[str], width_px: int = 520) -> list[str]:
+    """Tick texts for bars of varying width; a label that would run into the previous shown one stays empty."""
+    out, last = [], None
+    for c, lab in zip(centers, labels):
+        if last is not None and (c - last[0]) * width_px < (len(lab) + len(last[1])) * 3.6 + 8:
+            out.append("")
+            continue
+        out.append(lab)
+        last = (c, lab)
+    return out
+
+
+def mosaic(ct: pd.DataFrame, x_label: str) -> go.Figure:
+    """Variable-width stacked bars: width = level's share of the stops, segments = delayed / not delayed."""
+    late, ok = TARGET_LABELS[True], TARGET_LABELS[False]
+    total = ct[late] + ct[ok]
+    width = (total / total.sum()).to_numpy(dtype=float)
+    left = width.cumsum() - width
+    centers = (left + width / 2).tolist()
+    share = (ct[late] / total).to_numpy(dtype=float)
+    levels = [str(i) for i in ct.index]
+    custom = [[lv, int(n), float(w)] for lv, n, w in zip(levels, total, width)]
+    gap = dict(color="#ffffff", width=2)  # surface gap between the tiles
+    fig = go.Figure([
+        go.Bar(x=centers, y=share, width=width, name=late, marker=dict(color=DELAY_SCALE[3], line=gap),
+               customdata=custom, hovertemplate="%{customdata[0]}<br><b>%{y:.1%} verspätet</b><br>%{customdata[1]:,} "
+                                                "Halte (%{customdata[2]:.1%} der Stichprobe)<extra></extra>"),
+        go.Bar(x=centers, y=1 - share, width=width, name=ok, marker=dict(color=GAIN_SCALE[2], line=gap),
+               customdata=custom, hovertemplate="%{customdata[0]}<br><b>%{y:.1%} nicht verspätet</b><br>"
+                                                "%{customdata[1]:,} Halte<extra></extra>"),
+    ])
+    base_layout(fig)
+    overall = float(ct[late].sum() / total.sum())
+    fig.add_hline(y=overall, line=dict(color=INK, width=1, dash="dot"))
+    fig.add_annotation(x=1, y=overall, xref="paper", xanchor="left", yanchor="middle", showarrow=False, xshift=4,
+                       text=f"Ø {overall:.0%}".replace(".", ","), font=dict(size=12, color=INK_2))
+    fig.update_xaxes(range=[0, 1], tickvals=centers, ticktext=_spaced_ticks(centers, levels), tickangle=0,
+                     showgrid=False, title_text=f"{x_label} (Breite: Anteil an der Stichprobe)",
+                     tickfont=dict(color=INK_2))
+    fig.update_yaxes(range=[0, 1], tickformat=".0%", showgrid=False, title_text="Anteil")
+    fig.update_layout(barmode="stack", bargap=0, margin=dict(l=56, r=48, t=36, b=48),
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container",
+                                  traceorder="normal"))
+    return fig
+
+
+def scatter_prev_delay(df: pd.DataFrame) -> go.Figure:
+    """Departure delay at the previous stop vs arrival delay here, with the mean per 1-minute bin 0-60.
+
+    Up to SCATTER_POINTS sampled stops are drawn; identical minute pairs are drawn once, with the
+    opacity that stacked points at 0.2 would reach, so the page carries far fewer marks."""
+    d = pd.DataFrame({"x": pd.to_numeric(df["prev_dep_delay"], errors="coerce"),
+                      "y": pd.to_numeric(df["arr_delay"], errors="coerce")}).dropna()
+    pts = d.sample(min(len(d), SCATTER_POINTS), random_state=0)
+    pts = pts[pts["x"].between(*SCATTER_X) & pts["y"].between(*SCATTER_Y)]
+    pairs = pts.groupby(["x", "y"]).size().rename("k").reset_index()
+    bins = list(range(0, 61))
+    mean = d[d["x"].between(0, 60)].groupby("x")["y"].agg(["mean", "count"]).reindex(bins)
+    mean_y = [None if pd.isna(m) or c < MIN_VALID else round(float(m), 2) for m, c in zip(mean["mean"], mean["count"])]
+    fig = go.Figure([
+        go.Scatter(x=pairs["x"].to_numpy(float), y=pairs["y"].to_numpy(float), mode="markers",
+                   name="Halte (Stichprobe)", customdata=pairs["k"].astype(int).tolist(),
+                   marker=dict(size=8, color=INK_2, opacity=(1 - 0.8 ** pairs["k"]).round(3).tolist(), line_width=0),
+                   hovertemplate="vorher %{x} min, hier %{y} min<br>%{customdata:,} Halte<extra></extra>"),
+        go.Scatter(x=bins, y=mean_y, mode="lines", name="Mittelwert je Minute", connectgaps=False,
+                   line=dict(color=DELAY_SCALE[3], width=2),
+                   hovertemplate="vorher %{x} min<br><b>hier Ø %{y:.1f} min</b><extra></extra>"),
+    ])
+    base_layout(fig)
+    lo, hi = max(SCATTER_X[0], SCATTER_Y[0]), min(SCATTER_X[1], SCATTER_Y[1])
+    fig.add_shape(type="line", x0=lo, y0=lo, x1=hi, y1=hi, line=dict(color=INK_3, width=1, dash="dot"))
+    fig.add_annotation(x=hi, y=hi, text="gleich", showarrow=False, xanchor="left", xshift=4,
+                       font=dict(size=12, color=INK_2))
+    fig.update_xaxes(title_text="Abfahrtsverspätung am vorherigen Halt (min)", range=[SCATTER_X[0] - 1, SCATTER_X[1] + 4],
+                     zeroline=False)
+    fig.update_yaxes(title_text="Ankunftsverspätung (min)", range=[SCATTER_Y[0] - 2, SCATTER_Y[1] + 2], zeroline=False)
+    fig.update_layout(margin=dict(l=56, r=16, t=44, b=44),
+                      legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"))
     return fig

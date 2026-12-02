@@ -12,15 +12,17 @@ from shiny.types import SilentException
 from shiny.express import app_opts, input, session, ui
 from shinywidgets import render_widget
 
-from charts import (DELAY_SCALE, RULE, VALUE_LABELS, boxplot_by_category, daily_line, delay_histogram, empty_figure,
-                    heatmap_hour_weekday, line_by_month, parcoords, route_profile, station_heatmap, station_mix,
-                    station_profile)
+from charts import (ASSOC_METRICS, DELAY_SCALE, RULE, SCATTER_POINTS, SCATTER_X, SCATTER_Y, VALUE_LABELS,
+                    association_bars, boxplot_by_category, daily_line, delay_histogram, empty_figure,
+                    heatmap_hour_weekday, line_by_month, mosaic, parcoords, route_profile, scatter_prev_delay,
+                    station_heatmap, station_mix, station_profile, woe_bars)
 from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
                     month_label, period_label, ratios)
 from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, share_color, station_hours,
                      station_points, stations_payload)
 from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
                       station_ranking, station_rows)
+from stats import FACTORS, association_table, contingency, prepare_factors, woe_iv
 
 HERE = Path(__file__).parent
 FONTS = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap"
@@ -481,7 +483,119 @@ with ui.nav_panel(PROFILE_TAB):
                         note += f" {dropped} Linien ohne vollständige Werte ausgelassen."
                     return note
 
-for _title in ["Zusammenhänge", "Cluster", "Datenqualität", "Über"]:
+# ---------- Zusammenhänge ----------
+ASSOC_TEXT = f"""
+- **Cramér's V** misst, wie eng ein Faktor mit „verspätet ja/nein“ (ab {DELAY_THRESHOLD} min) zusammenhängt,
+von 0 (unabhängig) bis 1 (vollständig bestimmt); es beruht auf dem χ² der Kreuztabelle.
+- **η² (Korrelationsverhältnis)** ist der Anteil der Streuung der Ankunftsverspätung in Minuten, den die Gruppen
+des Faktors erklären, von 0 bis 1.
+- **Information Value** summiert die Weight-of-Evidence-Werte eines Faktors; als Faustregel gilt unter 0,02 kein,
+bis 0,1 ein schwacher, bis 0,3 ein mittlerer und darüber ein starker Zusammenhang.
+- **Weight of Evidence** einer Ausprägung ist der Logarithmus aus ihrem Anteil an allen verspäteten Halten geteilt
+durch ihren Anteil an allen nicht verspäteten; über 0 heißt öfter verspätet als in der ganzen Auswahl.
+
+**Vorheriger Halt verspätet** ist keine eigene Ursache: Wer verspätet abfährt, kommt meist verspätet an.
+Der Faktor zeigt, wie stark sich Verspätung entlang der Fahrt fortsetzt. Alle Maße beschreiben Zusammenhänge
+in der Stichprobe, keine Ursachen, und die Faktoren hängen auch untereinander zusammen
+(etwa Fernverkehr und große Bahnhöfe).
+"""
+
+
+@reactive.calc
+def factor_sample() -> pd.DataFrame:
+    """The whole stop sample with readable, ordered factor levels; prepared once per bundle, same index."""
+    return prepare_factors(tables()["stops_sample"])
+
+
+@reactive.calc
+def assoc_rows() -> pd.DataFrame:
+    """Sampled stops with a reported arrival for the current filters, with factor levels."""
+    s = filter_frame(tables()["stops_sample"], months_selected(), categories_selected())
+    return factor_sample().loc[s.index[s["delayed"].notna()]]
+
+
+@reactive.calc
+def assoc_table() -> pd.DataFrame:
+    return association_table(assoc_rows())
+
+
+def _factor() -> str:
+    f = _input_or_none(input.factor)
+    return f if f in FACTORS else next(iter(FACTORS))
+
+
+with ui.nav_panel("Zusammenhänge"):
+    with ui.div(class_="tab-scroll"):
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [5, 7]}, fill=False):
+            with ui.card(full_screen=True, height="420px"):
+                with ui.card_header(class_="card-head"):
+                    ui.span("Was hängt mit Verspätung zusammen?")
+                    ui.input_radio_buttons("assoc_metric", "Maß", ASSOC_METRICS, inline=True)
+
+                @render_widget
+                def assoc_chart():
+                    if assoc_rows().empty:
+                        return empty_figure()
+                    return association_bars(assoc_table(), input.assoc_metric(), highlight=_factor())
+
+                with ui.card_footer():
+
+                    @render.text
+                    def assoc_note():
+                        n = f"{len(assoc_rows()):,}".replace(",", ".")
+                        return f"Stichprobe: {n} Halte mit gemeldeter Ankunft. Dunkel: der gewählte Faktor."
+
+            with ui.card(full_screen=True, height="420px"):
+                with ui.card_header(class_="card-head"):
+                    ui.span("Welche Ausprägung fällt auf?")
+                    ui.input_select("factor", "Faktor", FACTORS)
+
+                @render_widget
+                def woe_chart():
+                    rows = assoc_rows()
+                    if rows.empty:
+                        return empty_figure()
+                    table, _ = woe_iv(rows[_factor()], rows["delayed"])
+                    if len(table) < 2:  # WoE compares levels; one level is always 0
+                        return empty_figure(f"Nur eine Ausprägung in der Auswahl: {table['level'].iloc[0]}")
+                    return woe_bars(table)
+
+                ui.card_footer("Über 0 (rot): öfter verspätet als in der ganzen Auswahl, unter 0 (blau): seltener. "
+                               "Grau: weniger als 20 Halte.")
+
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [6, 6]}, fill=False):
+            with ui.card(full_screen=True, height="420px"):
+                ui.card_header("Wie groß ist jede Gruppe, und wie oft ist sie verspätet?")
+
+                @render_widget
+                def mosaic_chart():
+                    rows = assoc_rows()
+                    if rows.empty:
+                        return empty_figure()
+                    return mosaic(contingency(rows, _factor()), FACTORS[_factor()])
+
+                ui.card_footer("Faktor wie oben. Die Stichprobe zieht je Monat gleich viele Halte, "
+                               "deshalb sind die Monate gleich breit.")
+
+            with ui.card(full_screen=True, height="420px"):
+                ui.card_header("Wird Verspätung mitgenommen?")
+
+                @render_widget
+                def prev_scatter():
+                    rows = assoc_rows()
+                    if rows["prev_dep_delay"].notna().sum() == 0:
+                        return empty_figure()
+                    return scatter_prev_delay(rows)
+
+                ui.card_footer(f"Punkte: höchstens {SCATTER_POINTS:,} Halte der Stichprobe, ".replace(",", ".")
+                               + f"gezeigt bis {SCATTER_X[1]} min vorher und {SCATTER_Y[1]} min hier. "
+                               "Linie: Mittelwert aller Halte je Minute (ab 20 Halten).")
+
+        with ui.card(fill=False):
+            ui.card_header("Was die Maße bedeuten")
+            ui.markdown(ASSOC_TEXT)
+
+for _title in ["Cluster", "Datenqualität", "Über"]:
     with ui.nav_panel(_title):
         ui.p("Folgt.")
 

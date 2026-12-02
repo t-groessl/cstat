@@ -1,5 +1,6 @@
 import pandas as pd
 import plotly.graph_objects as go
+import pytest
 from charts import CATEGORY_COLORS, DELAY_SCALE, GAIN_SCALE, base_layout, empty_figure
 from loader import CATEGORIES
 
@@ -109,21 +110,84 @@ def test_station_charts_keep_one_axis_per_panel():
     assert list(station_mix(mix).data[0].y) == ["S-Bahn", "Fernverkehr"]  # Fernverkehr on top
 
 
-def test_heatmap_with_empty_cells_survives_widget_serialisation():
-    """An empty hour x weekday cell (a station without stops then) must not reach json.dumps as NaN,
-    which ends the Shiny session."""
+def _widget_json(fig: go.Figure) -> None:
+    """Serialise a figure the way the widget comm does; json.dumps raises ValueError on NaN in lists."""
     import ipywidgets
-    from charts import heatmap_hour_weekday
     from ipywidgets.widgets.widget import _remove_buffers
     from shinywidgets._serialization import json_packer
 
-    df = pd.DataFrame({"hour": [0, 1], "weekday": [1, 1], "n_valid": [50, 50], "n_delayed": [5, 10],
-                       "sum_delay": [100, 200], "share_delayed": [0.1, 0.2], "mean_delay": [2.0, 4.0]})
-    fig = heatmap_hour_weekday(df, "share_delayed")
     callback = ipywidgets.widgets.widget.Widget._widget_construction_callback
     ipywidgets.widgets.widget.Widget._widget_construction_callback = None  # shinywidgets wants a session
     try:
         state = go.FigureWidget(fig.data, fig.layout).get_state()
     finally:
         ipywidgets.widgets.widget.Widget._widget_construction_callback = callback
-    json_packer(_remove_buffers(state)[0])  # as the comm does; raises ValueError on NaN
+    json_packer(_remove_buffers(state)[0])
+
+
+def test_heatmap_with_empty_cells_survives_widget_serialisation():
+    """An empty hour x weekday cell (a station without stops then) must not reach json.dumps as NaN,
+    which ends the Shiny session."""
+    from charts import heatmap_hour_weekday
+
+    df = pd.DataFrame({"hour": [0, 1], "weekday": [1, 1], "n_valid": [50, 50], "n_delayed": [5, 10],
+                       "sum_delay": [100, 200], "share_delayed": [0.1, 0.2], "mean_delay": [2.0, 4.0]})
+    _widget_json(heatmap_hour_weekday(df, "share_delayed"))
+
+
+# ---------- Zusammenhänge ----------
+def _stops(n: int, seed: int = 0) -> pd.DataFrame:
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    prev = rng.integers(-3, 70, n)
+    arr = prev + rng.integers(-2, 4, n)
+    return pd.DataFrame({
+        "hour": rng.integers(0, 24, n), "weekday": rng.integers(1, 8, n), "month": rng.choice(["2025-11", "2025-12"], n),
+        "is_holiday": rng.random(n) < 0.05, "station_category": pd.array(rng.choice([1, 3, 6, None], n), dtype="Int8"),
+        "is_major": rng.random(n) < 0.2, "train_category": rng.choice(["Fernverkehr", "Regionalverkehr", "S-Bahn"], n),
+        "prev_dep_delay": pd.array(np.where(rng.random(n) < 0.05, None, prev), dtype="Int16"),
+        "arr_delay": pd.array(arr, dtype="Int16"), "delayed": pd.array(arr >= 6, dtype="boolean")})
+
+
+def test_mosaic_widths_and_segments():
+    from charts import mosaic
+    from stats import contingency, prepare_factors
+    ct = contingency(prepare_factors(_stops(500)), "train_category")
+    fig = mosaic(ct, "Zugkategorie")
+    bars = [t for t in fig.data if t.type == "bar"]
+    assert sum(len(t.x) for t in bars) == len(ct) * 2
+    assert sum(bars[0].width) == pytest.approx(1.0, abs=1e-6) and list(bars[0].width) == list(bars[1].width)
+
+
+def test_scatter_samples_points_and_adds_mean_line():
+    from charts import scatter_prev_delay
+    fig = scatter_prev_delay(_stops(30_000))
+    assert sum(fig.data[0].customdata) <= 20_000 and fig.data[1].mode == "lines"  # identical pairs are merged
+    assert len(fig.data[1].x) == 61  # 1-minute bins 0..60
+
+
+def test_association_and_woe_bars():
+    from charts import GAIN_SCALE, NO_DATA_COLOR, association_bars, woe_bars
+    from stats import association_table, prepare_factors, woe_iv
+    f = prepare_factors(_stops(2000))
+    table = association_table(f)
+    fig = association_bars(table, "iv")
+    assert len(fig.data[0].y) == 8 and fig.data[0].orientation == "h"
+    assert list(fig.data[0].x) == sorted(fig.data[0].x)  # strongest on top
+    woe, _ = woe_iv(f["prev_delayed"], f["delayed"])
+    colors = dict(zip(woe_bars(woe).data[0].x, woe_bars(woe).data[0].marker.color))
+    assert colors["ja"] == GAIN_SCALE[4] and colors["nein"] == GAIN_SCALE[0]
+    thin = woe.assign(n=[5] + [500] * (len(woe) - 1))  # a level under MIN_VALID stops is drawn grey
+    assert woe_bars(thin).data[0].marker.color[0] == NO_DATA_COLOR
+
+
+def test_association_charts_survive_widget_serialisation():
+    from charts import association_bars, mosaic, scatter_prev_delay, woe_bars
+    from stats import association_table, contingency, prepare_factors, woe_iv
+    for n in (40, 3000):  # 40 rows: most minute bins of the mean line stay empty (None)
+        f = prepare_factors(_stops(n))
+        for metric in ("cramers_v", "eta2", "iv"):
+            _widget_json(association_bars(association_table(f), metric))
+        _widget_json(woe_bars(woe_iv(f["station_category"], f["delayed"])[0]))
+        _widget_json(mosaic(contingency(f, "month"), "Monat"))
+        _widget_json(scatter_prev_delay(f))
