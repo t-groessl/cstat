@@ -208,6 +208,8 @@ with ui.nav_panel("Karte"):
             with ui.div(id="map-layers", class_="map-panel"):
                 with ui.div(class_="group"):
                     ui.h3("Was die Karte zeigt")
+                    ui.p("An welchen Bahnhöfen Züge verspätet ankommen und auf welchen Strecken sich Verspätung "
+                         "aufbaut.", class_="note map-intro")
                     ui.tags.label(ui.tags.input(type="checkbox", checked="", **_ctl("lyr-st")), "Bahnhöfe",
                                   class_="lyr")
                     with ui.div(class_="sub"):
@@ -311,6 +313,8 @@ def filtered_daily() -> pd.DataFrame:
 
 with ui.nav_panel("Zeitmuster"):
     with ui.div(class_="tab-scroll"):
+        ui.p("Wann Züge verspätet sind: nach Stunde und Wochentag, über die Monate, an einzelnen Tagen und "
+             "wie sich die Minuten verteilen.", class_="tab-intro")
         ui.input_radio_buttons("time_value", "Kennzahl", VALUE_LABELS, inline=True)
         with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
             with ui.card(full_screen=True, height="400px"):
@@ -407,6 +411,8 @@ def _min_stops() -> int:
 
 with ui.nav_panel(PROFILE_TAB):
     with ui.div(class_="tab-scroll"):
+        ui.p("Welche Bahnhöfe und Zuglinien besonders unpünktlich sind und wo entlang einer Linie die "
+             "Verspätung wächst.", class_="tab-intro")
 
         @render.ui
         def profile_month_note():
@@ -544,6 +550,8 @@ def _factor() -> str:
 
 with ui.nav_panel("Zusammenhänge"):
     with ui.div(class_="tab-scroll"):
+        ui.p("Welche Merkmale eines Halts, etwa Zugkategorie, Tageszeit oder ein verspäteter Halt davor, "
+             "mit Verspätung zusammenhängen und wie stark.", class_="tab-intro")
         with ui.layout_columns(col_widths={"sm": 12, "xl": [5, 7]}, fill=False):
             with ui.card(full_screen=True, height="420px"):
                 with ui.card_header(class_="card-head"):
@@ -680,6 +688,8 @@ def _cluster_or_message(build: Callable[[dict], go.Figure]) -> go.Figure:
 
 with ui.nav_panel(CLUSTER_TAB):
     with ui.div(class_="tab-scroll"):
+        ui.p("Welche Bahnhöfe sich im Tagesverlauf ihrer Verspätung ähneln, in Gruppen eingeteilt.",
+             class_="tab-intro")
         with ui.layout_columns(col_widths={"sm": 12, "lg": [4, 8], "xxl": [3, 5, 4]}, fill=False):
             with ui.card():
                 ui.card_header("Bahnhöfe nach Tagesprofil gruppieren")
@@ -857,6 +867,8 @@ def dq_facts() -> dict:
 
 with ui.nav_panel("Datenqualität"):
     with ui.div(class_="tab-scroll"):
+        ui.p("Wie vollständig und verlässlich die Verspätungsangaben sind, und warum die App nur gemeldete "
+             "Werte zählt.", class_="tab-intro")
         ui.p("Die Filter gelten hier nicht: Diese Seite zeigt immer das ganze Jahr. Die Ankunftsangaben "
              "betreffen die drei Bahnkategorien, die Monatswerte alle Halte.", class_="note tab-note")
 
@@ -1018,5 +1030,5 @@ with ui.nav_control():
 
         @render.text
         def period():
-            months = tables()["manifest"]["months"]
-            return f"Zeitraum: {month_label(months[0])} – {month_label(months[-1])}"
+            return (f"Gezeigt: {period_label(months_selected(), tables()['manifest']['months'])}. "
+                    f"Verspätet heißt: Ankunft mindestens {DELAY_THRESHOLD} Minuten nach Plan.")

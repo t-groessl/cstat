@@ -32,3 +32,4 @@ docs/api-specs/
 
 # Shinylive export (built by the Pages workflow)
 site/
+.venv-test/
