@@ -102,6 +102,9 @@ input[type=checkbox]:focus, input[type=radio]:focus {
 .card-head .shiny-input-container:has(input[type=number]) { width: 180px; }
 .card-head .control-label { font-size: 12px; color: var(--ink-2); margin-bottom: 2px; }
 .tab-note { margin: 0 0 12px; }
+.about { max-width: 760px; }
+.about h3 { font-size: 17px; font-weight: 700; margin: 22px 0 8px; }
+.about h3:first-child { margin-top: 4px; }
 
 /* ---------- Karte: layout A, panels float over a full-bleed map ---------- */
 .tab-pane:has(> #map-stage) { padding: 0; }

@@ -7,8 +7,22 @@ Master Angewandte Data Science und Künstliche Intelligenz, Hochschule Stralsund
 Datenquelle: [piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data)
 (Daten: Deutsche Bahn, CC BY 4.0; gespiegelt auf
 [Hugging Face](https://huggingface.co/datasets/piebro/deutsche-bahn-data)).
+Bahnhofskoordinaten: [db-stations](https://github.com/derhuerst/db-stations) 5.0.2 (Daten der DB Station&Service AG,
+CC BY 4.0). Hintergrundkarten: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, Kartendaten ©
+OpenStreetMap-Mitwirkende (ODbL).
 
-> Status: Datenpaket gebaut (`data/processed/`), App in Arbeit.
+## Was die App zeigt
+
+- **Karte:** Anteil verspäteter Halte je Bahnhof, nach Stunde abspielbar, mit Steckbrief je Bahnhof.
+- **Zeitmuster:** Stunde × Wochentag, Monate, Tage mit Feiertagen, Verteilung der Verspätung.
+- **Bahnhöfe & Linien:** Rangliste, Stundenprofil und Zugmix eines Bahnhofs, Verlauf einer Linie,
+  Parallelkoordinaten der Linien.
+- **Zusammenhänge:** Cramér's V, η² und Information Value je Merkmal, Weight of Evidence, Mosaikplot,
+  Streudiagramm zur Verspätung am vorherigen Halt.
+- **Cluster:** Bahnhöfe nach ihrem Tagesprofil gruppiert (k-Means oder Ward), Hauptkomponenten, Karte.
+- **Datenqualität:** woher die Ankunftszeiten kommen, Lücken im Sammler, schlechteste Tage, Monatswerte und
+  Grenzen der Daten.
+- **Über:** Begriffe, Methoden, Quellen und Lizenzen.
 
 ## App starten (Nutzer:innen / Prüfer)
 

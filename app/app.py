@@ -13,17 +13,18 @@ from shiny.express import app_opts, input, session, ui
 from shinywidgets import render_widget
 
 from charts import (ASSOC_METRICS, DELAY_SCALE, RULE, SCATTER_POINTS, SCATTER_X, SCATTER_Y, VALUE_LABELS,
-                    association_bars, boxplot_by_category, cluster_map, cluster_name, cluster_profiles, daily_line,
-                    delay_histogram, empty_figure, heatmap_hour_weekday, line_by_month, mosaic, parcoords,
-                    pca_scatter, route_profile, scatter_prev_delay, station_heatmap, station_mix, station_profile,
-                    woe_bars)
+                    association_bars, bad_labels_daily, boxplot_by_category, cluster_map, cluster_name,
+                    cluster_profiles, collector_gaps, daily_line, delay_histogram, dq_bars, empty_figure,
+                    heatmap_hour_weekday, label_source_bars, line_by_month, mosaic, parcoords, pca_scatter,
+                    route_profile, scatter_prev_delay, station_heatmap, station_mix, station_profile, woe_bars)
 from cluster import cluster_stations, cluster_summary, ensure_sklearn, order_by_share, pca_2d, profile_matrix
-from loader import (CATEGORIES, DELAY_THRESHOLD, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
+from loader import (CATEGORIES, DELAY_THRESHOLD, MIN_VALID, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
                     month_label, period_label, ratios)
 from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, physical_stations, share_color,
                      station_hours, station_points, stations_payload)
 from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
                       station_ranking, station_rows)
+from quality import GAP_LIMIT_H, label_facts, quality_table, unmatched_stations, worst_days
 from stats import FACTORS, association_table, contingency, prepare_factors, woe_iv
 
 HERE = Path(__file__).parent
@@ -732,9 +733,261 @@ with ui.nav_panel(CLUSTER_TAB):
                 ui.card_footer("Die Nummern folgen dem Anteil verspäteter Halte: Cluster 1 ist der pünktlichste, "
                                "auch nach einem Wechsel von Anzahl, Verfahren oder Profil.")
 
-for _title in ["Datenqualität", "Über"]:
-    with ui.nav_panel(_title):
-        ui.p("Folgt.")
+LIMITS_TEXT = """\
+- **Nur gemeldete Ankunftszeiten zählen.** Plankopien und veraltete Prognosen fehlen in allen Verspätungswerten; \
+sie ließen Tage mit Lücken im Sammler zu pünktlich aussehen.
+- **Ankunft, nicht Abfahrt.** Verspätet heißt: Ankunft mindestens {threshold} Minuten nach Plan. Startbahnhöfe haben \
+keine Ankunft und damit keine Verspätung. Die Abfahrtsverspätung dient nur als „Vorheriger Halt verspätet“.
+- **Ausfälle** haben keine Verspätung; sie zählen nur in der Ausfallquote.
+- **Bus/SEV** hat keine verlässlichen Echtzeitdaten; gezählt werden nur Halte und Ausfälle.
+- **Halte ohne Zugart** ({untyped}) sind entfernt.
+- **Fehlende Stunden** wie in der Datensatz-Beschreibung. Erwartet werden Tage × 24 Stunden in Ortszeit: Im März \
+fehlt deshalb rechnerisch eine Stunde (Umstellung auf Sommerzeit), die doppelte Stunde im Oktober zählt einmal.
+- **Keine Ursachen:** Der Datensatz sagt nicht, warum ein Zug verspätet war.
+- **Feiertage** gelten nach dem Bundesland des Bahnhofs; für Bahnhöfe ohne Koordinaten nur die bundesweiten.
+- **Stichprobe:** Die Seite Zusammenhänge sowie Histogramm und Boxplot im Zeitmuster rechnen auf einer Stichprobe \
+von 50.000 Halten je Monat, alles andere auf allen Halten.
+- **Dünne Werte:** Werte aus weniger als {min_valid} gültigen Halten werden grau oder gar nicht gezeigt.
+- **Stundenwerte** (Karte, Stundenprofil, Cluster) gelten für das ganze Jahr; der Monatsfilter ändert sie nicht.
+- **Zeitraum** ab 03.11.2025: Vorher sammelte der Datensatz nur rund 130 große Bahnhöfe.
+"""
+
+ABOUT_TEXT = """\
+### Worum es geht
+
+Diese App erkundet ein Jahr Zugverspätungen in Deutschland, {first} bis {last}: {stops} Halte an {stations} \
+Bahnhöfen. Sie zeigt, wo und wann Verspätung entsteht, welche Merkmale mit ihr zusammenhängen, welche Bahnhöfe \
+sich ähneln und wie verlässlich die Daten dafür sind.
+
+### Begriffe
+
+- **Verspätet:** Ankunft mindestens {threshold} Minuten nach Plan.
+- **Ankunftsverspätung:** Minuten von der geplanten bis zur gemeldeten Ankunftszeit.
+- **Ausfall:** Ankunft oder Abfahrt des Halts wurde als ausgefallen gemeldet.
+- **Gültiger Halt:** ein Halt mit gemeldeter Ankunftsverspätung. Anteile und Mittelwerte stützen sich nur auf \
+gültige Halte und werden erst ab {min_valid} davon gezeigt.
+
+### Methoden
+
+- **Cramér's V:** Stärke des Zusammenhangs zweier kategorialer Merkmale aus dem χ²-Wert ihrer Kreuztabelle, von 0 \
+(keiner) bis 1 (vollständig).
+- **η² (Korrelationsverhältnis):** Anteil der Streuung der Verspätung in Minuten, den die Gruppen eines Merkmals \
+erklären.
+- **Weight of Evidence und Information Value:** WoE vergleicht je Ausprägung den Anteil verspäteter mit dem Anteil \
+pünktlicher Halte (logarithmiertes Verhältnis); der IV fasst diese Unterschiede zu einer Zahl je Merkmal zusammen.
+- **Mosaikplot:** Kreuztabelle als Flächen; die Breite zeigt den Anteil einer Ausprägung, die Höhe den Anteil \
+verspäteter Halte darin.
+- **Parallelkoordinaten:** Jede Zuglinie ist ein Linienzug über mehrere Kennzahl-Achsen; markierte Bereiche heben \
+die passenden Linien hervor.
+- **k-Means:** teilt die Bahnhöfe in k Gruppen, sodass jeder Bahnhof zu dem Gruppenmittel gehört, dessen \
+Tagesprofil seinem am nächsten liegt.
+- **Ward:** hierarchisches Verfahren, das schrittweise die beiden Gruppen vereinigt, deren Vereinigung die Streuung \
+innerhalb der Gruppen am wenigsten erhöht.
+- **Hauptkomponentenanalyse (PCA):** fasst die 24 Stundenwerte eines Profils in wenigen Achsen zusammen, die \
+möglichst viel Streuung erklären; die ersten beiden dienen als Landkarte der Profile.
+
+### Daten und Lizenzen
+
+- Fahrplan- und Echtzeitdaten: Deutsche Bahn, gesammelt von \
+[piebro/deutsche-bahn-data](https://github.com/piebro/deutsche-bahn-data), CC BY 4.0.
+- Bahnhofskoordinaten: [db-stations](https://github.com/derhuerst/db-stations) 5.0.2 (Daten der DB Station&Service \
+AG), CC BY 4.0.
+- Hintergrundkarten: [OpenFreeMap](https://openfreemap.org/), © OpenMapTiles, Kartendaten © \
+OpenStreetMap-Mitwirkende (ODbL).
+- Kartenbibliothek: MapLibre GL JS, BSD-3-Clause.
+- Software: Shiny für Python mit Shinylive, plotly, pandas und scikit-learn; Aufbereitung mit DuckDB.
+
+Datenpaket gebaut am {built}.
+
+### Projekt
+
+Quellcode: [github.com/t-groessl/cstat](https://github.com/t-groessl/cstat) · Online-Version: \
+[t-groessl.github.io/cstat](https://t-groessl.github.io/cstat/)
+
+Tobias Größl, Master Angewandte Data Science und Künstliche Intelligenz, Hochschule Stralsund. Modul DSKIM1000 \
+Computergestützte Statistik, Teilmodul DSKIM1010 Explorative Datenanalyse und Visualisierung \
+(Prof. Dr. Gero Szepannek).
+"""
+
+
+# ---------- Datenqualität ----------
+def _int(n: float) -> str:
+    return f"{int(n):,}".replace(",", ".")
+
+
+def _pct(x: float, digits: int = 1) -> str:
+    return f"{x * 100:.{digits}f} %".replace(".", ",")
+
+
+@reactive.calc
+def dq_month() -> pd.DataFrame:
+    dq = tables()["data_quality"]
+    return dq.assign(share_canceled=dq["n_canceled"] / dq["n_stops"], share_no_plan=dq["n_no_plan"] / dq["n_stops"])
+
+
+@reactive.calc
+def dq_window() -> tuple:
+    """x range shared by the two daily charts, so long gaps line up with bad days."""
+    d = pd.to_datetime(tables()["dq_daily"]["date"])
+    return d.min() - pd.Timedelta(hours=12), d.max() + pd.Timedelta(hours=12)
+
+
+@reactive.calc
+def dq_facts() -> dict:
+    t = tables()
+    return label_facts(t["data_quality"], t["dq_daily"], t["collector_runs"])
+
+
+with ui.nav_panel("Datenqualität"):
+    with ui.div(class_="tab-scroll"):
+        ui.p("Die Filter gelten hier nicht: Diese Seite zeigt immer das ganze Jahr. Die Ankunftsangaben "
+             "betreffen die drei Bahnkategorien, die Monatswerte alle Halte.", class_="note tab-note")
+
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [5, 7]}, fill=False):
+            with ui.card():
+                ui.card_header("Warum manche Tage zu pünktlich aussehen")
+
+                @render.ui
+                def label_story():
+                    f = dq_facts()
+                    return ui.markdown(
+                        "Der Datensatz entsteht aus einem Sammler, der die Echtzeitdaten der DB etwa alle "
+                        f"6 Stunden abruft (Median {f['median_gap_h']:.1f} h)".replace(".", ",") + ". Die DB hält "
+                        "einen Halt nur etwa 6–7 Stunden nach seiner Ankunft bereit. Verzögert sich ein Lauf oder fällt "
+                        "er aus und die Lücke wird länger als 7 Stunden, fehlt für manche Halte die gemeldete Ankunftszeit:\n\n"
+                        "- **Plankopie:** Es kam keine Meldung, im Rohdatensatz steht die Planzeit, die Verspätung "
+                        "liest sich als 0 Minuten.\n"
+                        "- **Veraltete Prognose:** Die letzte Meldung wurde vor der Ankunft abgerufen, die sie "
+                        "vorhersagt.\n\n"
+                        "Ungefiltert ließen beide solche Tage pünktlicher aussehen, als sie waren. Die App zählt "
+                        "deshalb nur gemeldete Ankunftszeiten als Verspätung. "
+                        + (f"Ab {month_label(f['first_below_99'])} lag der gemeldete Anteil unter 99 %, "
+                           if f["first_below_99"] else "")
+                        + f"im {month_label(f['lowest_month'])} bei nur {_pct(f['lowest_share'])}; "
+                        + f"am schlechtesten war der {f['worst_day']} mit {_pct(f['worst_share'], 0)} nicht "
+                        "gemeldeten Angaben.")
+
+            with ui.card(full_screen=True, height="400px"):
+                ui.card_header("Woher die Ankunftszeiten kommen")
+
+                @render_widget
+                def label_chart():
+                    return label_source_bars(tables()["data_quality"])
+
+                ui.card_footer("Anteile je Monat an allen Ankunftsangaben der Bahnkategorien. Nur „gemeldet“ "
+                               "geht in die Verspätungswerte der App ein.")
+
+        with ui.card(full_screen=True, height="340px"):
+            ui.card_header("Abstand zwischen den Läufen des Sammlers")
+
+            @render_widget
+            def gaps_chart():
+                return collector_gaps(tables()["collector_runs"], dq_window(), GAP_LIMIT_H)
+
+            with ui.card_footer():
+
+                @render.text
+                def gaps_note():
+                    over = dq_facts()["gaps_over_7h"]
+                    months = " · ".join(f"{month_label(m)[:3]} {n}" for m, n in over.items())
+                    rise = dq_facts()["gaps_rise"]
+                    more = f" Ab {month_label(rise)} werden sie häufiger." if rise else ""
+                    return f"Lücken über {GAP_LIMIT_H} h je Monat: {months}.{more}"
+
+        with ui.card(full_screen=True, height="340px"):
+            ui.card_header("Nicht gemeldete Ankunftszeiten je Tag")
+
+            @render_widget
+            def bad_daily_chart():
+                return bad_labels_daily(tables()["dq_daily"], dq_window())
+
+            with ui.card_footer():
+
+                @render.text
+                def bad_daily_note():
+                    f = dq_facts()
+                    return (f"An {f['bad_days']} von {f['n_days']} Tagen waren mehr als 5 % der Ankunftsangaben "
+                            "nicht gemeldet. Die Spitzen liegen auf den langen Lücken darüber.")
+
+        with ui.layout_columns(col_widths={"sm": 12, "xl": [7, 5]}, fill=False):
+            with ui.card():
+                ui.card_header("Die fünf schlechtesten Tage")
+
+                @render.data_frame
+                def worst_days_table():
+                    return render.DataGrid(worst_days(tables()["dq_daily"], 5), summary=False)
+
+            with ui.card():
+                ui.card_header("Bahnhöfe ohne Koordinaten")
+
+                @render.ui
+                def unmatched_card():
+                    t = tables()
+                    u = unmatched_stations(t["stations"], t["manifest"], int(t["data_quality"]["n_stops"].sum()))
+                    return ui.markdown(
+                        f"**{u['count']} Bahnhofsnummern** mit {_int(u['stops'])} Halten ({_pct(u['share'], 2)} "
+                        "aller Halte) fanden keinen Eintrag in db-stations. Sie zählen in allen Kennzahlen, "
+                        "fehlen aber auf den Karten; Feiertage gelten für sie nur bundesweit.\n\n"
+                        f"Die größten: {', '.join(u['largest'])}.")
+
+        with ui.card(full_screen=True):
+            ui.card_header("Monatswerte")
+
+            @render.data_frame
+            def dq_table():
+                return render.DataGrid(quality_table(tables()["data_quality"]), summary=False)
+
+            ui.card_footer("Fehlende Stunden: Stunden ohne einen einzigen Halt. Stunden ohne Fahrplandaten: mehr "
+                           "als die Hälfte der Halte ohne Planeintrag (die „verlorenen Stunden“ der "
+                           "Datensatz-Beschreibung). Ohne Ankunftsverspätung: keine gemeldete Ankunftszeit (Startbahnhöfe, Bus/SEV, "
+                           "Plankopien, veraltete Prognosen); Ausfälle nicht mitgezählt.")
+
+        with ui.layout_columns(col_widths={"sm": 12, "lg": [4, 4, 4]}, fill=False):
+            with ui.card(full_screen=True, height="300px"):
+                ui.card_header("Stunden ohne Fahrplandaten")
+
+                @render_widget
+                def dq_planless_chart():
+                    return dq_bars(dq_month(), "n_planless_hours", "Stunden")
+
+            with ui.card(full_screen=True, height="300px"):
+                ui.card_header("Ausfallquote")
+
+                @render_widget
+                def dq_canceled_chart():
+                    return dq_bars(dq_month(), "share_canceled", "Anteil ausgefallener Halte")
+
+            with ui.card(full_screen=True, height="300px"):
+                ui.card_header("Halte ohne Planeintrag")
+
+                @render_widget
+                def dq_no_plan_chart():
+                    return dq_bars(dq_month(), "share_no_plan", "Anteil der Halte")
+
+        with ui.card(fill=False):
+            ui.card_header("Grenzen der Daten")
+
+            @render.ui
+            def limits():
+                untyped = _int(tables()["data_quality"]["n_untyped"].sum())
+                return ui.markdown(LIMITS_TEXT.format(threshold=DELAY_THRESHOLD, min_valid=MIN_VALID, untyped=untyped))
+
+
+# ---------- Über ----------
+with ui.nav_panel("Über"):
+    with ui.div(class_="tab-scroll"):
+        with ui.div(class_="about"):
+
+            @render.ui
+            def about():
+                t = tables()
+                months = t["manifest"]["months"]
+                return ui.markdown(ABOUT_TEXT.format(
+                    first=month_label(months[0]), last=month_label(months[-1]),
+                    stations=_int(t["stations"]["station_id"].nunique()),
+                    stops=_int(t["data_quality"]["n_stops"].sum()),
+                    built=pd.Timestamp(t["manifest"]["built_at"]).strftime("%d.%m.%Y"),
+                    threshold=DELAY_THRESHOLD, min_valid=MIN_VALID))
 
 ui.nav_spacer()
 

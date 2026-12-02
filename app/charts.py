@@ -513,3 +513,120 @@ def cluster_map(df: pd.DataFrame) -> go.Figure:
                       legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", bgcolor="rgba(255,255,255,0.85)",
                                   title_text=""))
     return fig
+
+
+# ---------- Datenqualität ----------
+# Label sources: three entities of their own on a tab without train categories, so slots 3, 7 and 2 (aqua and
+# orange are also S-Bahn and Regionalverkehr elsewhere, as the Cluster tab reuses slots too). Validator 2026-12-02, light,
+# all pairs: worst CVD ΔE 9.2 (orange-aqua, deutan), normal-vision floor 27.6; aqua is 2.7:1 on white, so the
+# charts carry a legend, hover and the month table. Plan copy and stale forecast keep these colours in both charts.
+LABEL_SOURCES: dict[str, str] = {"reported": "gemeldet", "stale": "veraltete Prognose", "plan_copy": "Plankopie (Verspätung 0)"}
+LABEL_COLORS: dict[str, str] = {"reported": "#1baf7a", "stale": "#6250d6", "plan_copy": "#eb6834"}
+GAP_COLOR = DELAY_SCALE[3]
+
+
+def _month_short(m: str) -> str:
+    """"2026-03" -> "Mär 26"."""
+    return f"{MONTH_NAMES[int(m[5:]) - 1][:3]} {m[2:4]}"
+
+
+def _none(s: pd.Series) -> list:
+    """Values as a list with None for NaN (json.dumps in the widget comm rejects NaN)."""
+    return [None if pd.isna(v) else float(v) for v in s]
+
+
+def _top_legend(fig: go.Figure) -> None:
+    fig.update_layout(legend=dict(orientation="h", x=0, y=1, xanchor="left", yanchor="top", yref="container"),
+                      margin=dict(l=56, r=16, t=44, b=40))
+
+
+def dq_bars(df: pd.DataFrame, value: str, title: str) -> go.Figure:
+    """One bar per month for a data-quality column; shares (share_*) as percent."""
+    share = value.startswith("share_")
+    fig = go.Figure(go.Bar(  # month on two lines: twelve labels fit a third of the page without turning
+        x=df["month"].map(lambda m: _month_short(m).replace(" ", "<br>")), y=_none(df[value]), name=title,
+        marker=dict(color=INK_2), customdata=df["month"].map(_month_short),
+        hovertemplate=f"%{{customdata}}<br><b>%{{y:{'.1%' if share else ',.0f'}}}</b><extra></extra>"))
+    base_layout(fig)
+    fig.update_layout(showlegend=False, bargap=0.25, margin=dict(l=56, r=16, t=16, b=48))
+    fig.update_xaxes(showgrid=False, tickangle=0)
+    fig.update_yaxes(title_text=title, tickformat=".1~%" if share else ",~f", rangemode="tozero")
+    return fig
+
+
+def label_source_bars(df: pd.DataFrame) -> go.Figure:
+    """Per month, the arrival labels split into reported, stale forecast and plan copy (stacked, 0-100 %)."""
+    n = df["n_arr_labels"].where(df["n_arr_labels"] > 0)
+    parts = {"reported": df["n_arr_labels"] - df["n_plan_copy"] - df["n_stale"],
+             "stale": df["n_stale"], "plan_copy": df["n_plan_copy"]}
+    x = df["month"].map(_month_short)
+    fig = go.Figure()
+    for key, count in parts.items():
+        fig.add_trace(go.Bar(
+            x=x, y=_none(count / n), name=LABEL_SOURCES[key], customdata=count,
+            marker=dict(color=LABEL_COLORS[key], line=dict(color="#ffffff", width=1)),
+            hovertemplate=f"%{{x}}: {LABEL_SOURCES[key]}<br><b>%{{y:.1%}}</b> (%{{customdata:,}} Halte)<extra></extra>"))
+    base_layout(fig)
+    _top_legend(fig)
+    fig.update_layout(barmode="stack", bargap=0.25, legend_traceorder="normal")
+    fig.update_xaxes(showgrid=False)
+    fig.update_yaxes(title_text="Anteil der Ankunftsangaben", tickformat=".0%", range=[0, 1])
+    return fig
+
+
+def _window(fig: go.Figure, window: tuple | None) -> None:
+    if window is not None:
+        fig.update_xaxes(range=[f"{pd.Timestamp(t):%Y-%m-%d %H:%M}" for t in window])  # strings: no local-time shift
+
+
+def collector_gaps(df: pd.DataFrame, window: tuple | None = None, limit_h: float = 7) -> go.Figure:
+    """Hours from each collector run to the next; runs over limit_h larger, red and diamond-shaped."""
+    # times as strings: the widget comm would add the server's UTC offset to naive datetimes
+    d = df.dropna(subset=["gap_h"]).assign(run_start=lambda x: pd.to_datetime(x["run_start"]).dt.strftime("%Y-%m-%d %H:%M"))
+    over = d["gap_h"] > limit_h
+    fig = go.Figure()
+    for part, name, marker in [
+        (d[~over], f"Abstand bis {limit_h:g} h", dict(size=5, color=INK_3)),
+        (d[over], f"Lücke über {limit_h:g} h", dict(size=9, color=GAP_COLOR, symbol="diamond",
+                                                     line=dict(width=1, color="#ffffff"))),
+    ]:
+        fig.add_trace(go.Scatter(x=part["run_start"], y=part["gap_h"].tolist(), name=name, mode="markers", marker=marker,
+                                 hovertemplate="Lauf %{x|%d.%m.%Y %H:%M}<br><b>%{y:.1f} h</b> bis zum nächsten"
+                                               "<extra></extra>"))
+    if len(d):  # the planned rhythm as a legend entry; a label on the line would sit among the points
+        ends = list(window) if window is not None else [d["run_start"].min(), d["run_start"].max()]
+        ends = [e if isinstance(e, str) else f"{pd.Timestamp(e):%Y-%m-%d %H:%M}" for e in ends]
+        fig.add_trace(go.Scatter(x=ends, y=[6, 6], name="geplant: alle 6 h", mode="lines", hoverinfo="skip",
+                                 line=dict(color=INK_2, width=1.5, dash="dash")))
+    base_layout(fig)
+    _top_legend(fig)
+    fig.update_xaxes(type="date", tickformat="%d.%m.%y", hoverformat="%d.%m.%Y", showgrid=False)
+    fig.update_yaxes(title_text="Stunden bis zum nächsten Lauf", rangemode="tozero")
+    _window(fig, window)
+    return fig
+
+
+def bad_labels_daily(df: pd.DataFrame, window: tuple | None = None) -> go.Figure:
+    """Daily share of plan copies and stale forecasts among arrival labels (stacked areas); worst day marked."""
+    d = df.assign(date=pd.to_datetime(df["date"]))
+    n = d["n_arr_labels"].where(d["n_arr_labels"] > 0)
+    fig = go.Figure()
+    for key in ["stale", "plan_copy"]:
+        col = "n_stale" if key == "stale" else "n_plan_copy"
+        fig.add_trace(go.Scatter(
+            x=d["date"].dt.strftime("%Y-%m-%d"), y=_none(d[col] / n), name=LABEL_SOURCES[key], mode="lines", stackgroup="bad",
+            line=dict(color=LABEL_COLORS[key], width=1.5), fillcolor=LABEL_COLORS[key],
+            hovertemplate=f"{LABEL_SOURCES[key]}: <b>%{{y:.1%}}</b><extra></extra>"))
+    bad = (d["n_plan_copy"] + d["n_stale"]) / n
+    if bad.notna().any():
+        i = bad.idxmax()
+        fig.add_annotation(x=f"{d.loc[i, 'date']:%Y-%m-%d}", y=float(bad[i]), text=f"{d.loc[i, 'date']:%d.%m.}: {bad[i]:.0%}",
+                           showarrow=True, arrowhead=0, arrowcolor=INK_3, ax=-48, ay=-6,
+                           font=dict(size=12, color=INK_2))
+    base_layout(fig)
+    _top_legend(fig)
+    fig.update_layout(hovermode="x unified", legend_traceorder="normal")
+    fig.update_xaxes(type="date", tickformat="%d.%m.%y", hoverformat="%d.%m.%Y", showgrid=False)
+    fig.update_yaxes(title_text="Anteil nicht gemeldet", tickformat=".0%", rangemode="tozero")
+    _window(fig, window)
+    return fig

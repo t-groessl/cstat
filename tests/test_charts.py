@@ -227,3 +227,43 @@ def test_cluster_charts_survive_widget_serialisation():
     _widget_json(cluster_profiles(profiles, labels))
     _widget_json(cluster_profiles(profiles, labels, "relativ"))
     _widget_json(cluster_map(pts.assign(lat=51.0, lon=10.0, n_stops=range(1, 31))))
+
+
+# ---------- Datenqualität ----------
+def _dq_frames():
+    dq = pd.DataFrame({"month": ["2026-09", "2026-10"], "n_arr_labels": [100, 200], "n_plan_copy": [1, 8],
+                       "n_stale": [2, 8]})
+    runs = pd.DataFrame({"run_start": pd.to_datetime(["2026-10-01 00:00", "2026-10-01 06:00", "2026-10-01 17:42"]),
+                         "gap_h": [6.0, 11.7, float("nan")]})  # the last run has no next run
+    daily = pd.DataFrame({"date": pd.to_datetime(["2026-10-01", "2026-10-02"]), "n_arr_labels": [100, 0],
+                          "n_plan_copy": [3, 0], "n_stale": [1, 0]})  # a day without labels must not divide by 0
+    return dq, runs, daily
+
+
+def test_label_charts():
+    from charts import bad_labels_daily, collector_gaps, label_source_bars
+    dq = pd.DataFrame({"month": ["2026-10"], "n_arr_labels": [100], "n_plan_copy": [4], "n_stale": [4]})
+    fig = label_source_bars(dq)
+    assert len(fig.data) == 3
+    assert abs(fig.data[0].y[0] - 0.92) < 1e-9  # reported = all labels minus plan copies and stale forecasts
+    runs = pd.DataFrame({"run_start": pd.to_datetime(["2026-10-01 00:00", "2026-10-01 06:00"]), "gap_h": [6.0, 11.7]})
+    gaps = collector_gaps(runs)
+    assert gaps.data
+    assert sum(len(t.x) for t in gaps.data if "über" in t.name) == 1  # only the 11.7 h gap is highlighted
+    _, _, daily = _dq_frames()
+    assert len(bad_labels_daily(daily).data) == 2
+
+
+def test_dq_bars():
+    from charts import dq_bars
+    df = pd.DataFrame({"month": ["2026-01"], "hours_with_data": [700], "hours_expected": [744]})
+    fig = dq_bars(df.assign(missing_hours=df.hours_expected - df.hours_with_data), "missing_hours", "Fehlende Stunden")
+    assert fig.data[0].y[0] == 44
+
+
+def test_dq_charts_survive_widget_serialisation():
+    from charts import bad_labels_daily, collector_gaps, dq_bars, label_source_bars
+    dq, runs, daily = _dq_frames()
+    for fig in [label_source_bars(dq), collector_gaps(runs), bad_labels_daily(daily),
+                dq_bars(dq.assign(share=dq.n_stale / dq.n_arr_labels), "share", "Anteil")]:
+        _widget_json(fig)
