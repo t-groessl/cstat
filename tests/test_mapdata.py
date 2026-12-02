@@ -85,3 +85,4 @@ def test_stretch_payload_pools_and_filters():
     assert pl["n"] == [60] and pl["gain"] == [2.0]  # two EVA pairs of one station pair pooled; same-station and unplaceable dropped
     assert stretch_payload(ST, s.assign(n_gain=10))["n"] == []  # pooled n_gain 20 < MIN_GAIN
     assert MIN_GAIN == 30
+    assert stretch_payload(ST, s.iloc[:0]) == {k: [] for k in ("a_lon", "a_lat", "b_lon", "b_lat", "n", "gain")}  # nothing selected
