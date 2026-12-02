@@ -32,7 +32,7 @@ def month_range(first: str, last: str) -> list[str]:
 
 def assemble_tables(con, stations: pd.DataFrame, months: list[str], change_paths: list[Path],
                     per_month: int = 50_000, min_stops: int = 6000) -> dict[str, pd.DataFrame]:
-    """The 13 bundle tables, from a connection prepared with aggregate.register."""
+    """The 14 bundle tables, from a connection prepared with aggregate.register."""
     return {
         "stops_sample": ag.stops_sample(con, months, per_month),
         "agg_station_month_type": ag.agg_station_month_type(con),
@@ -43,6 +43,7 @@ def assemble_tables(con, stations: pd.DataFrame, months: list[str], change_paths
         "agg_line_route": ag.agg_line_route(con, min_stops),
         "agg_line_kpi": ag.agg_line_kpi(con, min_stops),
         "agg_station_kpi": ag.agg_station_kpi(con),
+        "agg_stretch": ag.agg_stretch(con),
         "stations": stations,
         "data_quality": ag.data_quality(con, months),
         "dq_daily": ag.dq_daily(con),

@@ -73,3 +73,15 @@ def test_share_color_bins_on_fixed_stops():
     assert MAP_STOPS["share"] == [0.05, 0.12, 0.2, 0.3, 0.45]
     assert share_color(0.01) == DELAY_SCALE[0] and share_color(0.15) == DELAY_SCALE[2]
     assert share_color(0.9) == DELAY_SCALE[4] and share_color(None) is None
+
+
+def test_stretch_payload_pools_and_filters():
+    from mapdata import MIN_GAIN, stretch_payload
+    s = pd.DataFrame({"eva_a": ["08000001", "08000002", "08000001", "08000002"],
+                      "eva_b": ["08000003", "08000003", "08000002", "08099999"],
+                      "train_category": "Regionalverkehr", "month": "2026-01",
+                      "n_runs": [40, 20, 50, 50], "n_gain": [20, 20, 50, 50], "sum_gain": [20, 60, 0, 0]})
+    pl = stretch_payload(ST, s)
+    assert pl["n"] == [60] and pl["gain"] == [2.0]  # two EVA pairs of one station pair pooled; same-station and unplaceable dropped
+    assert stretch_payload(ST, s.assign(n_gain=10))["n"] == []  # pooled n_gain 20 < MIN_GAIN
+    assert MIN_GAIN == 30

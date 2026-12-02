@@ -1,6 +1,7 @@
 // Karte: MapLibre component of the Karte tab (inlined by app.py).
 // Python -> map: "map-stations" (whole-day values per station), "map-hours" (24 values per station,
-// category filter only), "map-select" ({id} or {id: null}). Map -> Python: input map_station on click.
+// category filter only), "map-stretches" (delay gained between neighbouring stations), "map-select"
+// ({id} or {id: null}). Map -> Python: input map_station on click.
 // Layers, colour, scope, density weight, hour slider and play run here only; new payloads never
 // move the view. Controls carry data-map attributes and no ids, so Shiny does not bind them.
 (function () {
@@ -23,9 +24,9 @@
 
   const state = {
     cfg: null, map: null, styleLoaded: false, styleReady: false, fallback: false, glyphs: false,
-    stations: null, hours: null, hourIdx: null,
+    stations: null, hours: null, hourIdx: null, stretches: null,
     colorBy: "share", hour: null, scope: "major", dens: "traffic",
-    showSt: true, showHeat: false, selected: null, timer: null,
+    showSt: true, showHeat: false, showStr: false, selected: null, timer: null,
   };
   window.__karte = state; // inspection from the browser console and the smoke test
 
@@ -52,6 +53,30 @@
     return fc;
   }
 
+  function stretchFeatures() {
+    const T = state.stretches;
+    const fc = { type: "FeatureCollection", features: [] };
+    if (!T) return fc;
+    for (let i = 0; i < T.n.length; i++) {
+      fc.features.push({ type: "Feature", id: i, // index into state.stretches, for the tooltip
+        geometry: { type: "LineString", coordinates: [[T.a_lon[i], T.a_lat[i]], [T.b_lon[i], T.b_lat[i]]] },
+        properties: { n: T.n[i], gain: T.gain[i] } });
+    }
+    return fc;
+  }
+
+  // Station name by coordinates, for the stretch tooltip (both payloads round to 5 decimals). Rendered
+  // features carry tile-rounded coordinates, so callers pass the payload's own values.
+  function nameAt(lon, lat) {
+    const S = state.stations;
+    if (!S) return "?";
+    if (!state.nameIdx || state.nameIdx.src !== S) {
+      state.nameIdx = new Map(S.id.map((_, i) => [S.lon[i] + "," + S.lat[i], S.name[i]]));
+      state.nameIdx.src = S;
+    }
+    return state.nameIdx.get(lon + "," + lat) || "?";
+  }
+
   function colorExpr() {
     const e = ["interpolate", ["linear"], ["get", "v"]];
     state.cfg.stops[state.colorBy].forEach((x, k) => e.push(x, state.cfg.scale[k]));
@@ -68,6 +93,12 @@
     // sqrt of all stops ("Verkehr") or of delayed stops ("Verspätungs-Hotspots"). Divisors checked on the
     // real bundle (2026-11-28): /300 saturated the whole west; 500 ~ 1200 * sqrt(typical share delayed 0.17).
     return state.dens === "traffic" ? ["/", ["sqrt", ["get", "n"]], 1200] : ["/", ["sqrt", ["get", "nd"]], 500];
+  }
+
+  function gainColor() {
+    const e = ["interpolate", ["linear"], ["get", "gain"]];
+    state.cfg.gain_stops.forEach((x, k) => e.push(x, state.cfg.gain_scale[k]));
+    return e;
   }
 
   function scopeFilter() {
@@ -95,6 +126,15 @@
     const map = state.map;
     state.glyphs = !!map.getStyle().glyphs;
     if (!state.fallback) restyleBase(map);
+    map.addSource("str", { type: "geojson", data: stretchFeatures() });
+    map.addLayer({ id: "str", type: "line", source: "str",
+      layout: { "line-cap": "round", "line-sort-key": ["get", "n"], visibility: state.showStr ? "visible" : "none" },
+      paint: { "line-color": gainColor(),
+        "line-width": ["interpolate", ["linear"], ["zoom"],
+          5, ["max", 0.6, ["*", 0.006, ["sqrt", ["get", "n"]]]],
+          10, ["max", 1.5, ["*", 0.03, ["sqrt", ["get", "n"]]]]],
+        // Fades from zoom 9 on, so the base map's tracks show through when zoomed in.
+        "line-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.95, 12, 0.35] } });
     map.addSource("st", { type: "geojson", data: features() });
     map.addLayer({ id: "heat", type: "heatmap", source: "st", layout: { visibility: state.showHeat ? "visible" : "none" },
       paint: { "heatmap-weight": heatWeight(),
@@ -182,6 +222,11 @@
       state.showSt = e.target.checked;
       if (state.styleReady) STATION_LAYERS.forEach((id) => vis(id, state.showSt));
     });
+    ctl("lyr-str").addEventListener("change", (e) => {
+      state.showStr = e.target.checked;
+      ctl("str-legend").hidden = !state.showStr;
+      if (state.styleReady) vis("str", state.showStr);
+    });
     ctl("lyr-heat").addEventListener("change", (e) => {
       state.showHeat = e.target.checked;
       ctl("dens").hidden = !state.showHeat;
@@ -265,6 +310,19 @@
       pop.setLngLat(e.lngLat).setDOMContent(div).addTo(map);
     });
     map.on("mouseleave", "st", () => { map.getCanvas().style.cursor = ""; pop.remove(); });
+    const strPop = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 6 });
+    map.on("mousemove", "str", (e) => {
+      if (map.queryRenderedFeatures(e.point, { layers: ["st"] }).length) return strPop.remove(); // station wins
+      const f = e.features[0], p = f.properties, T = state.stretches, i = f.id;
+      const div = document.createElement("div");
+      const b = document.createElement("b");
+      b.textContent = nameAt(T.a_lon[i], T.a_lat[i]) + " – " + nameAt(T.b_lon[i], T.b_lat[i]);
+      const g = p.gain >= 0 ? "+" + de(p.gain) + " min Verspätung je Fahrt" : "holt " + de(-p.gain) + " min auf je Fahrt";
+      div.append(b, document.createElement("br"), g, document.createElement("br"),
+        p.n.toLocaleString("de-DE") + " Fahrten");
+      strPop.setLngLat(e.lngLat).setDOMContent(div).addTo(map);
+    });
+    map.on("mouseleave", "str", () => strPop.remove());
     map.on("click", "st", (e) => {
       if (window.Shiny && Shiny.setInputValue) {
         Shiny.setInputValue("map_station", e.features[0].properties.sid, { priority: "event" });
@@ -278,6 +336,10 @@
   function registerHandlers() {
     if (!window.Shiny || !Shiny.addCustomMessageHandler) return setTimeout(registerHandlers, 50);
     Shiny.addCustomMessageHandler("map-stations", (p) => { state.stations = p; hourNote(); redraw(); });
+    Shiny.addCustomMessageHandler("map-stretches", (p) => {
+      state.stretches = p;
+      if (state.styleReady) state.map.getSource("str").setData(stretchFeatures());
+    });
     Shiny.addCustomMessageHandler("map-hours", (p) => {
       state.hours = p;
       state.hourIdx = new Map(p.id.map((id, j) => [id, j]));

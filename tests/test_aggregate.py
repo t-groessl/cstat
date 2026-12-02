@@ -76,3 +76,12 @@ def test_line_route_name_ties_pick_alphabetically_first():
         t(line_key, train_category, route_pos, station_name, arr_delay, delayed)""")
     df = ag.agg_line_route(c, min_stops=1)
     assert df.set_index("route_pos").station_name.to_dict() == {1: "Alpha", 2: "Ulm", 3: "Beta"}
+
+def test_stretch_gain_from_reported_values(con):
+    df = ag.agg_stretch(con).set_index(["eva_a", "eva_b"])
+    assert len(df) == 2  # additional stop 101 and single-stop rides never form a stretch
+    a = df.loc[("08000284", "08089028")]
+    assert a.n_runs == 2 and a.n_gain == 1 and a.sum_gain == 7  # day 1: arr 10 at pos 2 − dep 3 at pos 1; day 2 plan copy
+    b = df.loc[("08000284", "08099999")]
+    assert b.n_runs == 2 and b.n_gain == 0 and b.sum_gain == 0  # cancelled and stale forecast carry no delay
+    assert set(df.train_category) == {"Regionalverkehr"} and set(df.month) == {"2026-01"}

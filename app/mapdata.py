@@ -4,9 +4,10 @@ Pure pandas (no Shiny), so it is tested directly. Bundle tables are keyed by EVA
 shows one point per station_id (all EVAs of a physical station pooled). Ratios from fewer
 than MIN_VALID stops are set to NaN (None in the payload) and drawn grey by the map.
 
-Two messages: `map-stations` (whole-day values, ~0.5 MB, on every month or category change)
-and `map-hours` (24 values per station, ~3 MB, only on category change, since the hourly
-table ignores the month filter).
+Three messages: `map-stations` (whole-day values, ~0.5 MB, on every month or category change),
+`map-hours` (24 values per station, ~3 MB, only on category change, since the hourly
+table ignores the month filter) and `map-stretches` (delay built up between neighbouring
+stations, on every month or category change).
 """
 import math
 
@@ -22,6 +23,9 @@ MAP_STOPS: dict[str, list[float]] = {
     "mean": [1, 2.5, 4, 6, 9],
     "canc": [0.01, 0.03, 0.05, 0.08, 0.15],
 }
+
+MIN_GAIN = 30  # a stretch is drawn only with at least this many runs with a reported gain
+GAIN_STOPS = [-1.5, -0.3, 0, 1.2, 3]  # minutes gained per run, on GAIN_SCALE (blue: made up, red: built up)
 
 
 def physical_stations(stations: pd.DataFrame) -> pd.DataFrame:
@@ -139,3 +143,30 @@ def share_color(v: float | None) -> str | None:
     if v is None:
         return None
     return DELAY_SCALE[sum(v > s for s in MAP_STOPS["share"][:4])]
+
+
+def stretch_payload(stations: pd.DataFrame, stretch: pd.DataFrame) -> dict:
+    """The `map-stretches` message over an already filtered agg_stretch.
+
+    EVA pairs are pooled per unordered station_id pair; pairs inside one station, pairs without
+    coordinates and pooled pairs with n_gain < MIN_GAIN are dropped. gain = sum_gain / n_gain in
+    minutes (> 0: delay builds up, < 0: trains make up time). Lines are sorted by n, so the busy
+    ones are drawn last, on top.
+    """
+    keys = ["n_runs", "n_gain", "sum_gain"]
+    sid = stations.set_index("eva")["station_id"]
+    s = stretch.assign(a=stretch["eva_a"].map(sid), b=stretch["eva_b"].map(sid)).dropna(subset=["a", "b"])
+    s = s[s["a"] != s["b"]]
+    s = s.assign(id_a=np.minimum(s["a"], s["b"]), id_b=np.maximum(s["a"], s["b"]))
+    pooled = s.groupby(["id_a", "id_b"], as_index=False)[keys].sum()
+    pooled = pooled[pooled["n_gain"] >= MIN_GAIN]
+    xy = physical_stations(stations).set_index("station_id")[["lon", "lat"]]
+    pooled = (pooled.join(xy, on="id_a").join(xy.add_prefix("b_"), on="id_b")
+              .dropna(subset=["lon", "lat", "b_lon", "b_lat"])
+              .sort_values(["n_runs", "id_a", "id_b"]))
+    return {
+        "a_lon": _clean(pooled["lon"], 5), "a_lat": _clean(pooled["lat"], 5),
+        "b_lon": _clean(pooled["b_lon"], 5), "b_lat": _clean(pooled["b_lat"], 5),
+        "n": [int(x) for x in pooled["n_runs"]],
+        "gain": _clean(pooled["sum_gain"] / pooled["n_gain"], 2),
+    }

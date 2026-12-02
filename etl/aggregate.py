@@ -121,6 +121,29 @@ def agg_line_kpi(con, min_stops: int = 6000) -> pd.DataFrame:
     """)
 
 
+def agg_stretch(con) -> pd.DataFrame:
+    """Delay built up between neighbouring regular stops, per unordered station pair, category and month.
+
+    A stretch is two consecutive route positions (< 100) of one ride at different EVAs. The gain is the
+    reported arrival delay at the second stop minus the reported departure delay at the first, so it is
+    NULL whenever either label is not reported; n_runs counts every run, n_gain only those with a gain.
+    """
+    return _df(con, """
+    with r as (
+        select eva, month, train_category, route_pos, arr_delay, prev_dep_delay,
+               lag(eva) over w as prev_eva, lag(route_pos) over w as prev_pos
+        from stops where route_pos < 100
+        window w as (partition by ride_key order by route_pos)),
+    p as (
+        select least(eva, prev_eva) as eva_a, greatest(eva, prev_eva) as eva_b, train_category, month,
+               arr_delay - prev_dep_delay as gain
+        from r where prev_pos = route_pos - 1 and prev_eva <> eva)
+    select eva_a, eva_b, train_category, month, count(*)::bigint as n_runs, count(gain)::bigint as n_gain,
+           coalesce(sum(gain), 0)::bigint as sum_gain
+    from p group by all order by all
+    """)
+
+
 def agg_station_kpi(con) -> pd.DataFrame:
     df = _df(con, f"""
     select s.eva, st.name, st.is_major, st.category, {MEASURES_SQL}, {QUANTILES_SQL}

@@ -13,7 +13,8 @@ OpenStreetMap-Mitwirkende (ODbL).
 
 ## Was die App zeigt
 
-- **Karte:** Anteil verspäteter Halte je Bahnhof, nach Stunde abspielbar, mit Steckbrief je Bahnhof.
+- **Karte:** Anteil verspäteter Halte je Bahnhof, nach Stunde abspielbar, mit Steckbrief je Bahnhof; Strecken, auf
+  denen Züge Verspätung aufbauen oder aufholen.
 - **Zeitmuster:** Stunde × Wochentag, Monate, Tage mit Feiertagen, Verteilung der Verspätung.
 - **Bahnhöfe & Linien:** Rangliste, Stundenprofil und Zugmix eines Bahnhofs, Verlauf einer Linie,
   Parallelkoordinaten der Linien.
@@ -95,7 +96,7 @@ uv run python -m etl.build --raw data/raw/monthly_processed_data --changes data/
 ```
 
 Der Lauf schreibt je Monat eine Zwischendatei nach `data/interim/` (gitignored; `--skip-interim` verwendet vorhandene
-wieder) und danach 13 Tabellen plus `manifest.json` nach `data/processed/`. Jeder Halt bekommt eine Qualitätsklasse
+wieder) und danach 14 Tabellen plus `manifest.json` nach `data/processed/`. Jeder Halt bekommt eine Qualitätsklasse
 für seine Verspätungsangabe (gemeldet, Plankopie, veraltete Prognose, …); nur gemeldete Werte zählen als Verspätung.
 
 ## Struktur

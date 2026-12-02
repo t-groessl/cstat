@@ -15,7 +15,7 @@ import pandas as pd
 TABLES: list[str] = [
     "stops_sample", "agg_station_month_type", "agg_station_hour_type", "agg_major_hour_weekday_type",
     "agg_hour_weekday_type", "agg_daily_type", "agg_line_route", "agg_line_kpi", "agg_station_kpi",
-    "stations", "data_quality", "dq_daily", "collector_runs",
+    "agg_stretch", "stations", "data_quality", "dq_daily", "collector_runs",
 ]
 CATEGORIES = ["Fernverkehr", "Regionalverkehr", "S-Bahn", "Bus/SEV"]
 DELAY_THRESHOLD = 6  # minutes; a stop counts as "verspätet" from here on

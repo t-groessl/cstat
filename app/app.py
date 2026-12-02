@@ -12,7 +12,7 @@ from shiny.types import SilentException
 from shiny.express import app_opts, input, session, ui
 from shinywidgets import render_widget
 
-from charts import (ASSOC_METRICS, DELAY_SCALE, RULE, SCATTER_POINTS, SCATTER_X, SCATTER_Y, VALUE_LABELS,
+from charts import (ASSOC_METRICS, DELAY_SCALE, GAIN_SCALE, RULE, SCATTER_POINTS, SCATTER_X, SCATTER_Y, VALUE_LABELS,
                     association_bars, bad_labels_daily, boxplot_by_category, cluster_map, cluster_name,
                     cluster_profiles, collector_gaps, daily_line, delay_histogram, dq_bars, empty_figure,
                     heatmap_hour_weekday, label_source_bars, line_by_month, mosaic, parcoords, pca_scatter,
@@ -20,8 +20,9 @@ from charts import (ASSOC_METRICS, DELAY_SCALE, RULE, SCATTER_POINTS, SCATTER_X,
 from cluster import cluster_stations, cluster_summary, ensure_sklearn, order_by_share, pca_2d, profile_matrix
 from loader import (CATEGORIES, DELAY_THRESHOLD, MIN_VALID, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
                     month_label, period_label, ratios)
-from mapdata import (MAP_STOPS, NO_DATA_COLOR, card_data, hours_payload, physical_stations, share_color,
-                     station_hours, station_points, stations_payload)
+from mapdata import (GAIN_STOPS, MAP_STOPS, MIN_GAIN, NO_DATA_COLOR, card_data, hours_payload,
+                     physical_stations, share_color, station_hours, station_points, stations_payload,
+                     stretch_payload)
 from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
                       station_ranking, station_rows)
 from quality import GAP_LIMIT_H, label_facts, quality_table, unmatched_stations, worst_days
@@ -29,7 +30,8 @@ from stats import FACTORS, association_table, contingency, prepare_factors, woe_
 
 HERE = Path(__file__).parent
 FONTS = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap"
-MAP_CONFIG = {"scale": DELAY_SCALE, "stops": MAP_STOPS, "grey": NO_DATA_COLOR}
+MAP_CONFIG = {"scale": DELAY_SCALE, "stops": MAP_STOPS, "grey": NO_DATA_COLOR,
+              "gain_scale": GAIN_SCALE, "gain_stops": GAIN_STOPS}
 PROFILE_TAB = "Bahnhöfe & Linien"
 # Shiny's single selectize ignores typing while an item is picked (Backspace first). With 5,400 stations
 # the picker must be searchable right away: the first typed character clears the box without telling
@@ -137,6 +139,13 @@ async def _send_stations():
 
 
 @reactive.effect
+async def _send_stretches():
+    """Stretches between neighbouring stations under the month and category filter."""
+    s = filter_frame(tables()["agg_stretch"], months_selected(), categories_selected())
+    await session.send_custom_message("map-stretches", stretch_payload(tables()["stations"], s))
+
+
+@reactive.effect
 async def _send_hours():
     await session.send_custom_message("map-hours", hours_payload(tables()["stations"], map_hours()))
 
@@ -203,8 +212,14 @@ with ui.nav_panel("Karte"):
                                   class_="lyr")
                     with ui.div(class_="sub"):
                         _seg("scope", [("major", "Große Bahnhöfe"), ("all", "Alle")])
-                    ui.tags.label(ui.tags.input(type="checkbox", disabled=""), "Strecken: wo Verspätung entsteht",
-                                  ui.tags.small("folgt"), class_="lyr is-off")
+                    ui.tags.label(ui.tags.input(type="checkbox", **_ctl("lyr-str")), "Strecken: wo Verspätung entsteht",
+                                  class_="lyr")
+                    with ui.div(class_="sub", hidden="", **_ctl("str-legend")):
+                        ui.div(class_="ramp", style=f"background:linear-gradient(90deg,{','.join(GAIN_SCALE)})")
+                        ui.div(ui.span("holt auf"), ui.span("±0"), ui.span("+3 min"), class_="ramp-lab")
+                        ui.div("Wie sich die Verspätung zwischen zwei Nachbarhalten im Mittel ändert "
+                               "(Ankunft minus Abfahrt am Halt davor; die Zeit am Bahnhof zählt nicht mit). "
+                               f"Nur gemeldete Werte, ab {MIN_GAIN} Fahrten.", class_="note")
                     ui.tags.label(ui.tags.input(type="checkbox", **_ctl("lyr-heat")), "Dichte", class_="lyr")
                     with ui.div(class_="sub"):
                         _seg("dens", [("traffic", "Verkehr"), ("hot", "Verspätungs-Hotspots")], hidden="")
@@ -766,6 +781,8 @@ sich ähneln und wie verlässlich die Daten dafür sind.
 - **Ausfall:** Ankunft oder Abfahrt des Halts wurde als ausgefallen gemeldet.
 - **Gültiger Halt:** ein Halt mit gemeldeter Ankunftsverspätung. Anteile und Mittelwerte stützen sich nur auf \
 gültige Halte und werden erst ab {min_valid} davon gezeigt.
+- **Strecke (Karte):** zwei aufeinanderfolgende Halte einer Fahrt. Was ein Zug dort an Verspätung aufbaut oder \
+aufholt, ist seine Ankunftsverspätung am zweiten minus seine Abfahrtsverspätung am ersten Halt.
 
 ### Methoden
 
