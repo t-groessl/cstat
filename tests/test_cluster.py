@@ -58,3 +58,35 @@ def test_order_by_share_for_relative_profiles():
     assert labels.loc["08000001"] == 0 or labels.nunique() == 1
     flipped = pd.Series([1, 1, 0, 0], index=p.index)
     assert order_by_share(flipped, info).tolist() == [0, 0, 1, 1]
+
+
+def test_ensure_sklearn_refetches_the_dependencies_in_pyodide(monkeypatch):
+    """A failed scipy download leaves scikit-learn marked as loaded; the retry must name scipy itself."""
+    import asyncio
+    import builtins
+    import sys
+    import types
+
+    import cluster
+
+    asked = []
+
+    async def load_package(names):
+        asked.append(list(names))
+
+    real_import = builtins.__import__
+    tries = {"n": 0}
+
+    def fake_import(name, *args, **kwargs):
+        if name == "sklearn" and tries["n"] == 0:
+            tries["n"] += 1
+            raise ImportError("scipy missing")
+        return real_import(name, *args, **kwargs)
+
+    for name in [m for m in sys.modules if m.split(".")[0] in ("sklearn", "scipy", "joblib", "threadpoolctl")]:
+        monkeypatch.setitem(sys.modules, name, sys.modules[name])  # the retry drops them; put them back afterwards
+    monkeypatch.setattr(sys, "platform", "emscripten")
+    monkeypatch.setitem(sys.modules, "pyodide_js", types.SimpleNamespace(loadPackage=load_package))
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert asyncio.run(cluster.ensure_sklearn()) is True
+    assert asked == [cluster.SKLEARN_PACKAGES] and "scipy" in asked[0]

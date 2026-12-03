@@ -12,6 +12,7 @@ import pandas as pd
 from loader import MIN_VALID
 
 HOURS = list(range(24))
+SKLEARN_PACKAGES = ["openblas", "scipy", "joblib", "threadpoolctl", "scikit-learn"]  # Pyodide 0.27 names
 
 
 def profile_matrix(hour_table: pd.DataFrame, min_stops: int = 5000, mode: str = "absolut",
@@ -111,7 +112,9 @@ async def ensure_sklearn() -> bool | str:
 
         for name in [m for m in sys.modules if m.split(".")[0] in ("sklearn", "scipy", "joblib", "threadpoolctl")]:
             del sys.modules[name]  # half-imported modules from the failed attempt
-        await pyodide_js.loadPackage(["scikit-learn"])
+        # Name the dependencies: after a failed scipy download Pyodide counts scikit-learn as loaded and
+        # would not fetch scipy again for loadPackage(["scikit-learn"]) alone.
+        await pyodide_js.loadPackage(SKLEARN_PACKAGES)
         importlib.invalidate_caches()
         import sklearn  # noqa: F401, F811
         return True
