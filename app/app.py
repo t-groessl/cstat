@@ -772,8 +772,8 @@ with ui.nav_panel(CLUSTER_TAB):
 
 # ---------- Vorhersage ----------
 WHATIF = {"train_category": "whatif_category", "hour_band": "whatif_hour", "weekday": "whatif_weekday",
-          "is_holiday": "whatif_holiday", "is_major": "whatif_major", "station_category": "whatif_station_cat"}
-WHATIF_RADIOS = {"is_holiday", "is_major"}
+          "is_holiday": "whatif_holiday", "station_category": "whatif_station_cat"}
+WHATIF_RADIOS = {"is_holiday"}
 whatif_applied: dict = {}  # the fit the form was last set up for; first fit: reference levels, later: the user's picks
 model_cache: dict = {}  # selection -> (pipeline, metrics) or message; this session only (Express runs per session)
 
@@ -792,8 +792,8 @@ also vor allem davor. Sie geht in Minuten von 0 bis {PREV_CAP} ein; frühere Abf
 - **Koeffizienten:** Jede Ausprägung wird mit der häufigsten Ausprägung ihres Merkmals verglichen (der Referenz, \
 im Tooltip), bei sonst gleichen Merkmalen und gleicher mitgebrachter Verspätung. +0,7 heißt: Die Chance (Odds), \
 verspätet anzukommen, ist etwa doppelt so hoch (e^0,7 ≈ 2).
-- **Großer Bahnhof und Bahnhofskategorie** messen fast dasselbe (große Bahnhöfe sind Kategorie 1 und 2). Das Modell \
-teilt ihren gemeinsamen Effekt willkürlich auf; beide zusammen lesen.
+- **Großer Bahnhof** fehlt als eigenes Merkmal: Große Bahnhöfe sind genau die Kategorien 1 und 2, das Modell sieht \
+sie also über die Bahnhofskategorie.
 - **Gewichtung:** Verspätete Halte sind seltener, beim Anpassen zählen beide Gruppen gleich viel. Die \
 Wahrscheinlichkeit im Kasten ist auf den Anteil verspäteter Halte in der Auswahl zurückgerechnet.
 - **Stichprobe:** höchstens {MAX_ROWS:,} Halte der Auswahl (fester Zufallsstart), davon 80 % zum Anpassen.
@@ -824,7 +824,11 @@ def model_fit() -> tuple | str:
 
 @reactive.effect
 def _whatif_choices():
-    """Offer only levels the model has seen, in their natural order; keep the user's pick where it still exists."""
+    """Offer only levels the model has seen, in their natural order; keep the user's pick where it still exists.
+
+    Only while the tab is shown: an effect runs on every tab, and model_fit would refit on each filter change."""
+    if _input_or_none(input.tabs) != MODEL_TAB:
+        return
     fit = model_fit()
     if isinstance(fit, str):
         return
@@ -864,7 +868,6 @@ with ui.nav_panel(MODEL_TAB):
                 ui.input_select("whatif_hour", FACTORS["hour_band"], HOUR_BANDS)
                 ui.input_select("whatif_weekday", FACTORS["weekday"], WEEKDAY_LABELS)
                 ui.input_select("whatif_station_cat", FACTORS["station_category"], [str(c) for c in range(1, 8)])
-                ui.input_radio_buttons("whatif_major", FACTORS["is_major"], ["nein", "ja"], inline=True)
                 ui.input_radio_buttons("whatif_holiday", FACTORS["is_holiday"], ["nein", "ja"], inline=True)
                 ui.input_slider("whatif_prev", "Abfahrtsverspätung am vorherigen Halt (min)", 0, PREV_CAP, 0, step=1)
 
@@ -882,7 +885,8 @@ with ui.nav_panel(MODEL_TAB):
                         req(not isinstance(fit, str))
                         return f"Anteil in der Auswahl: {_pct(fit[1]['share_delayed'])}"
 
-                ui.card_footer("Vorbelegt ist der häufigste Halt der Auswahl; er ist auch die Referenz der Gewichte. "
+                ui.card_footer("Vorbelegt ist je Merkmal der häufigste Wert in der Auswahl; er ist auch die Referenz der "
+                               "Gewichte. Große Bahnhöfe sind Kategorie 1 und 2. "
                                "Die übrigen Merkmale machen vor allem dann einen Unterschied, wenn der Zug am vorherigen "
                                f"Halt knapp unter {DELAY_THRESHOLD} Minuten verspätet abgefahren ist (etwa 3 bis 6). "
                                f"Verspätet heißt: Ankunft mindestens {DELAY_THRESHOLD} Minuten nach Plan.")

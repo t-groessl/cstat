@@ -19,7 +19,8 @@ import pandas as pd
 
 from stats import FACTORS
 
-MODEL_FACTORS = ["train_category", "hour_band", "weekday", "is_holiday", "is_major", "station_category"]
+# is_major is left out: it is exactly station categories 1 and 2, so the category carries it.
+MODEL_FACTORS = ["train_category", "hour_band", "weekday", "is_holiday", "station_category"]
 PREV = "prev_dep_delay"
 PREV_CAP = 60  # minutes
 PREV_STEP = 10  # the coefficient chart shows the previous delay per 10 minutes

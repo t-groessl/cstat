@@ -61,6 +61,7 @@ def test_coefficients_sorted_by_size_with_readable_names():
     assert co["coef"].abs().is_monotonic_decreasing
     assert co["feature"].iloc[0] == "Verspätung am vorherigen Halt (je 10 min)"
     assert "Zugkategorie: S-Bahn" in set(co["feature"])
+    assert not co["feature"].str.startswith("Großer Bahnhof").any()  # it is station categories 1 and 2
     assert co.set_index("feature").loc["Zugkategorie: S-Bahn", "reference"] == "Regionalverkehr"  # the most common level
 
 
