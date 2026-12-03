@@ -11,6 +11,14 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+# pandas loads pyarrow only inside read_parquet. Imported here, Shinylive sees it among the app's imports and
+# fetches it again at startup when its preload download was reset (as it does for plotly); otherwise every
+# read_parquet fails and the app can only show the "Daten nicht geladen" dialog. If that second fetch fails too,
+# the app still starts and shows the dialog.
+try:
+    import pyarrow  # noqa: F401
+except ImportError:
+    pass
 
 TABLES: list[str] = [
     "stops_sample", "agg_station_month_type", "agg_station_hour_type", "agg_major_hour_weekday_type",
