@@ -7,6 +7,7 @@ Colours were checked with the dataviz skill's validator (2026-11-28, light mode,
 - DELAY_SCALE: one hue family (36 deg spread), lightness monotone, light end 2.05:1.
 - GAIN_SCALE: diverging blue <-> neutral grey <-> red, arms at equal lightness steps.
 """
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 
@@ -350,6 +351,26 @@ def woe_bars(df: pd.DataFrame) -> go.Figure:
     fig.update_xaxes(type="category", showgrid=False)
     fig.update_yaxes(title_text="Weight of Evidence", zeroline=True, zerolinecolor=INK_3, zerolinewidth=1)
     fig.update_layout(bargap=0.3, margin=dict(l=56, r=16, t=16, b=44))
+    return fig
+
+
+def coef_bars(df: pd.DataFrame, top: int = 20) -> go.Figure:
+    """Logistic-regression coefficients (model.coefficients), largest |coef| on top: red raises the odds of delay,
+    blue lowers them. Hover gives the reference level and the odds ratio."""
+    d = df.head(top).iloc[::-1]
+    x = d["coef"].astype(float).to_numpy()
+    odds = [f"×{v:.2f}".replace(".", ",") for v in np.exp(x)]
+    fig = go.Figure(go.Bar(
+        x=x, y=d["feature"], orientation="h", marker=dict(color=[GAIN_SCALE[4] if v > 0 else GAIN_SCALE[0] for v in x],
+                                                         line_width=0),
+        customdata=list(zip(d["reference"].astype(str), odds)),
+        hovertemplate="%{y}<br><b>%{x:+.2f}</b> (Log-Odds)<br>Chance verspätet %{customdata[1]}"
+                      "<br>gegenüber: %{customdata[0]}<extra></extra>"))
+    base_layout(fig)
+    fig.update_xaxes(title_text="Koeffizient (Log-Odds gegenüber der Referenz)", zeroline=True, zerolinecolor=INK_3,
+                     zerolinewidth=1)
+    fig.update_yaxes(showgrid=False, ticksuffix="  ", tickfont=dict(color=INK_2))
+    fig.update_layout(bargap=0.3, margin=dict(l=8, r=16, t=8, b=44))
     return fig
 
 

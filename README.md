@@ -21,6 +21,8 @@ OpenStreetMap-Mitwirkende (ODbL).
 - **Zusammenhänge:** Cramér's V, η² und Information Value je Merkmal, Weight of Evidence, Mosaikplot,
   Streudiagramm zur Verspätung am vorherigen Halt.
 - **Cluster:** Bahnhöfe nach ihrem Tagesprofil gruppiert (k-Means oder Ward), Hauptkomponenten, Karte.
+- **Vorhersage:** logistische Regression als erklärbares Modell, Gewichte der Merkmale, AUC mit und ohne
+  Verspätung am vorherigen Halt, Was-wäre-wenn-Formular.
 - **Datenqualität:** woher die Ankunftszeiten kommen, Lücken im Sammler, schlechteste Tage, Monatswerte und
   Grenzen der Daten.
 - **Über:** Begriffe, Methoden, Quellen und Lizenzen.

@@ -16,17 +16,19 @@ from charts import (ASSOC_METRICS, DELAY_SCALE, GAIN_SCALE, RULE, SCATTER_POINTS
                     association_bars, bad_labels_daily, boxplot_by_category, cluster_map, cluster_name,
                     cluster_profiles, collector_gaps, daily_line, delay_histogram, dq_bars, empty_figure,
                     heatmap_hour_weekday, label_source_bars, line_by_month, mosaic, parcoords, pca_scatter,
-                    route_profile, scatter_prev_delay, station_heatmap, station_mix, station_profile, woe_bars)
+                    route_profile, scatter_prev_delay, station_heatmap, station_mix, station_profile, woe_bars,
+                    coef_bars)
 from cluster import cluster_stations, cluster_summary, ensure_sklearn, order_by_share, pca_2d, profile_matrix
-from loader import (CATEGORIES, DELAY_THRESHOLD, MIN_VALID, filter_frame, fmt_min, fmt_pct, kpis, load_bundle,
-                    month_label, period_label, ratios)
+from loader import (CATEGORIES, DELAY_THRESHOLD, MIN_VALID, WEEKDAY_LABELS, filter_frame, fmt_min, fmt_pct, kpis,
+                    load_bundle, month_label, period_label, ratios)
 from mapdata import (GAIN_STOPS, MAP_STOPS, MIN_GAIN, NO_DATA_COLOR, card_data, hours_payload,
                      physical_stations, share_color, station_hours, station_points, stations_payload,
                      stretch_payload)
+from model import MAX_ROWS, PREV, PREV_CAP, PREV_LABEL, PREV_STEP, coefficients, fit_model, predict_one
 from profiles import (line_choices, line_route, line_table, station_choices, station_hour_profile, station_names,
                       station_ranking, station_rows)
 from quality import GAP_LIMIT_H, label_facts, quality_table, unmatched_stations, worst_days
-from stats import FACTORS, association_table, contingency, prepare_factors, woe_iv
+from stats import FACTORS, HOUR_BANDS, association_table, contingency, prepare_factors, woe_iv
 
 HERE = Path(__file__).parent
 FONTS = "https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,300..800&display=swap"
@@ -632,13 +634,14 @@ with ui.nav_panel("Zusammenhänge"):
 
 # ---------- Cluster ----------
 CLUSTER_TAB = "Cluster"
+MODEL_TAB = "Vorhersage"
 sklearn_state = reactive.value(None)  # None: not loaded yet, True: ready, str: message for the tab
 
 
 @reactive.effect
 async def _load_sklearn():
-    """Import scikit-learn only when the tab is opened (it costs seconds in the browser)."""
-    if _input_or_none(input.tabs) != CLUSTER_TAB:
+    """Import scikit-learn only when a tab that needs it is opened (it costs seconds in the browser)."""
+    if _input_or_none(input.tabs) not in (CLUSTER_TAB, MODEL_TAB):
         return
     with reactive.isolate():
         if sklearn_state() is True:
@@ -767,6 +770,159 @@ with ui.nav_panel(CLUSTER_TAB):
                 ui.card_footer("Die Nummern folgen dem Anteil verspäteter Halte: Cluster 1 ist der pünktlichste, "
                                "auch nach einem Wechsel von Anzahl, Verfahren oder Profil.")
 
+# ---------- Vorhersage ----------
+WHATIF = {"train_category": "whatif_category", "hour_band": "whatif_hour", "weekday": "whatif_weekday",
+          "is_holiday": "whatif_holiday", "is_major": "whatif_major", "station_category": "whatif_station_cat"}
+WHATIF_RADIOS = {"is_holiday", "is_major"}
+whatif_applied: dict = {}  # the fit the form was last set up for; first fit: reference levels, later: the user's picks
+model_cache: dict = {}  # selection -> (pipeline, metrics) or message; this session only (Express runs per session)
+
+MODEL_TEXT = f"""\
+Das Modell ist eine **logistische Regression** auf der Stichprobe der Halte mit gemeldeter Ankunft. Es ist ein \
+beschreibendes, erklärbares Modell und kein Prognosewerkzeug: Es fasst zusammen, wie die Merkmale gemeinsam mit \
+Verspätung auftreten. Ursachen kennt es nicht, und die Verspätung am vorherigen Halt steht erst fest, wenn der Zug \
+dort abgefahren ist.
+
+- **AUC** (Fläche unter der ROC-Kurve): die Wahrscheinlichkeit, dass das Modell einem zufällig gezogenen \
+verspäteten Halt einen höheren Wert gibt als einem pünktlichen. 0,5 ist Raten, 1 ist fehlerfrei. Gemessen auf 20 % \
+der Halte, die das Modell beim Anpassen nicht gesehen hat.
+- **Mitgebrachte Verspätung:** Mit der Abfahrtsverspätung am vorherigen Halt liegt die AUC nahe 1, nur mit den \
+übrigen Merkmalen deutlich darunter (beide Werte über dem Diagramm). Ob ein Zug verspätet ankommt, entscheidet sich \
+also vor allem davor. Sie geht in Minuten von 0 bis {PREV_CAP} ein; frühere Abfahrten zählen als 0.
+- **Koeffizienten:** Jede Ausprägung wird mit der häufigsten Ausprägung ihres Merkmals verglichen (der Referenz, \
+im Tooltip), bei sonst gleichen Merkmalen und gleicher mitgebrachter Verspätung. +0,7 heißt: Die Chance (Odds), \
+verspätet anzukommen, ist etwa doppelt so hoch (e^0,7 ≈ 2).
+- **Großer Bahnhof und Bahnhofskategorie** messen fast dasselbe (große Bahnhöfe sind Kategorie 1 und 2). Das Modell \
+teilt ihren gemeinsamen Effekt willkürlich auf; beide zusammen lesen.
+- **Gewichtung:** Verspätete Halte sind seltener, beim Anpassen zählen beide Gruppen gleich viel. Die \
+Wahrscheinlichkeit im Kasten ist auf den Anteil verspäteter Halte in der Auswahl zurückgerechnet.
+- **Stichprobe:** höchstens {MAX_ROWS:,} Halte der Auswahl (fester Zufallsstart), davon 80 % zum Anpassen.
+""".replace("100,000", "100.000")
+
+
+def _comma(x: float, digits: int = 2) -> str:
+    return "–" if pd.isna(x) else f"{x:.{digits}f}".replace(".", ",")
+
+
+@reactive.calc
+def model_fit() -> tuple | str:
+    """(pipeline, metrics) for the filtered sample, or the message to show instead."""
+    state = sklearn_state()
+    if state is None:
+        return "Lade scikit-learn …"
+    if state is not True:
+        return state
+    key = (tuple(months_selected()), tuple(categories_selected()), id(tables()))
+    if key not in model_cache:  # the filter inputs bind after the first run and repeat the same selection
+        model_cache.clear()
+        try:
+            model_cache[key] = fit_model(assoc_rows())
+        except ValueError:
+            model_cache[key] = "Zu wenige Halte für ein Modell in dieser Auswahl"
+    return model_cache[key]
+
+
+@reactive.effect
+def _whatif_choices():
+    """Offer only levels the model has seen, in their natural order; keep the user's pick where it still exists."""
+    fit = model_fit()
+    if isinstance(fit, str):
+        return
+    if whatif_applied.get("fit") is fit:  # same fit again: the inputs may not have reported the last update yet
+        return
+    started = "fit" in whatif_applied
+    whatif_applied["fit"] = fit
+    levels = fit[0].levels_
+    with reactive.isolate():
+        for f, name in WHATIF.items():
+            choices = [lv for lv in factor_sample()[f].cat.categories if lv in levels[f]]
+            current = _input_or_none(getattr(input, name))
+            pick = current if started and current in choices else levels[f][0]
+            update = ui.update_radio_buttons if f in WHATIF_RADIOS else ui.update_select
+            update(name, choices=choices, selected=pick)
+
+
+@reactive.calc
+def whatif_probability() -> float:
+    fit = model_fit()
+    req(not isinstance(fit, str))
+    features = {f: _input_or_none(getattr(input, name)) for f, name in WHATIF.items()}
+    try:
+        return predict_one(fit[0], **features, prev_dep_delay=input.whatif_prev())
+    except ValueError:  # a choice from before the last refit; the form is updated next
+        raise SilentException()
+
+
+with ui.nav_panel(MODEL_TAB):
+    with ui.div(class_="tab-scroll"):
+        ui.p("Wie gut sich aus den Merkmalen eines Halts erklären lässt, ob er verspätet ist, und welche Merkmale "
+             "dabei zählen.", class_="tab-intro")
+        with ui.layout_columns(col_widths={"sm": 12, "lg": [4, 8]}, fill=False):
+            with ui.card():
+                ui.card_header("Was wäre, wenn?")
+                ui.input_select("whatif_category", FACTORS["train_category"], [c for c in CATEGORIES if c != "Bus/SEV"])
+                ui.input_select("whatif_hour", FACTORS["hour_band"], HOUR_BANDS)
+                ui.input_select("whatif_weekday", FACTORS["weekday"], WEEKDAY_LABELS)
+                ui.input_select("whatif_station_cat", FACTORS["station_category"], [str(c) for c in range(1, 8)])
+                ui.input_radio_buttons("whatif_major", FACTORS["is_major"], ["nein", "ja"], inline=True)
+                ui.input_radio_buttons("whatif_holiday", FACTORS["is_holiday"], ["nein", "ja"], inline=True)
+                ui.input_slider("whatif_prev", "Abfahrtsverspätung am vorherigen Halt (min)", 0, PREV_CAP, 0, step=1)
+
+                with ui.value_box():
+                    "Wahrscheinlichkeit, verspätet anzukommen"
+
+                    @render.text
+                    def whatif_value():
+                        p = whatif_probability()
+                        return "unter 1 %" if p < 0.005 else "über 99 %" if p > 0.995 else _pct(p, 0)
+
+                    @render.text
+                    def whatif_base():
+                        fit = model_fit()
+                        req(not isinstance(fit, str))
+                        return f"Anteil in der Auswahl: {_pct(fit[1]['share_delayed'])}"
+
+                ui.card_footer("Vorbelegt ist der häufigste Halt der Auswahl; er ist auch die Referenz der Gewichte. "
+                               "Die übrigen Merkmale machen vor allem dann einen Unterschied, wenn der Zug am vorherigen "
+                               f"Halt knapp unter {DELAY_THRESHOLD} Minuten verspätet abgefahren ist (etwa 3 bis 6). "
+                               f"Verspätet heißt: Ankunft mindestens {DELAY_THRESHOLD} Minuten nach Plan.")
+
+            with ui.card(full_screen=True, height="600px"):
+                with ui.card_header():
+
+                    @render.text
+                    def model_title():
+                        fit = model_fit()
+                        if isinstance(fit, str):
+                            return "Was das Modell gewichtet"
+                        m = fit[1]
+                        return (f"Was das Modell gewichtet · AUC {_comma(m['auc'])} "
+                                f"(ohne vorherigen Halt: {_comma(m['auc_factors_only'])})")
+
+                @render_widget
+                def coef_chart():
+                    fit = model_fit()
+                    if isinstance(fit, str):
+                        return empty_figure(fit)
+                    co = coefficients(fit[0])
+                    return coef_bars(co[co["factor"] != PREV])
+
+                with ui.card_footer():
+
+                    @render.text
+                    def coef_note():
+                        fit = model_fit()
+                        req(not isinstance(fit, str))
+                        co = coefficients(fit[0]).set_index("feature")["coef"]
+                        prev = f"{co[PREV_LABEL]:+.1f}".replace(".", ",")
+                        return (f"Rot: öfter verspätet als die Referenz, blau: seltener. Nicht im Diagramm, weil sie "
+                                f"alles andere überragt: die Abfahrtsverspätung am vorherigen Halt, {prev} je "
+                                f"{PREV_STEP} Minuten.")
+
+        with ui.card(fill=False):
+            ui.card_header("Wie das Modell zu lesen ist")
+            ui.markdown(MODEL_TEXT)
+
 LIMITS_TEXT = """\
 - **Nur gemeldete Ankunftszeiten zählen.** Plankopien und veraltete Prognosen fehlen in allen Verspätungswerten; \
 sie ließen Tage mit Lücken im Sammler zu pünktlich aussehen.
@@ -779,8 +935,8 @@ keine Ankunft und damit keine Verspätung. Die Abfahrtsverspätung dient nur als
 fehlt deshalb rechnerisch eine Stunde (Umstellung auf Sommerzeit), die doppelte Stunde im Oktober zählt einmal.
 - **Keine Ursachen:** Der Datensatz sagt nicht, warum ein Zug verspätet war.
 - **Feiertage** gelten nach dem Bundesland des Bahnhofs; für Bahnhöfe ohne Koordinaten nur die bundesweiten.
-- **Stichprobe:** Die Seite Zusammenhänge sowie Histogramm und Boxplot im Zeitmuster rechnen auf einer Stichprobe \
-von 50.000 Halten je Monat, alles andere auf allen Halten.
+- **Stichprobe:** Die Seiten Zusammenhänge und Vorhersage sowie Histogramm und Boxplot im Zeitmuster rechnen auf \
+einer Stichprobe von 50.000 Halten je Monat, alles andere auf allen Halten.
 - **Dünne Werte:** Werte aus weniger als {min_valid} gültigen Halten werden grau oder gar nicht gezeigt.
 - **Stundenwerte** (Karte, Stundenprofil, Cluster) gelten für das ganze Jahr; der Monatsfilter ändert sie nicht.
 - **Zeitraum** ab 03.11.2025: Vorher sammelte der Datensatz nur rund 130 große Bahnhöfe.
@@ -821,6 +977,10 @@ Tagesprofil seinem am nächsten liegt.
 innerhalb der Gruppen am wenigsten erhöht.
 - **Hauptkomponentenanalyse (PCA):** fasst die 24 Stundenwerte eines Profils in wenigen Achsen zusammen, die \
 möglichst viel Streuung erklären; die ersten beiden dienen als Landkarte der Profile.
+- **Logistische Regression:** erklärt die Chance (Odds), dass ein Halt verspätet ist, als Summe von Gewichten der \
+Merkmale; jedes Gewicht vergleicht eine Ausprägung mit einer Referenz, bei sonst gleichen Merkmalen.
+- **AUC:** Fläche unter der ROC-Kurve, die Trennschärfe eines Modells auf Daten, die es nicht gesehen hat, von 0,5 \
+(Raten) bis 1 (fehlerfrei).
 
 ### Daten und Lizenzen
 

@@ -193,6 +193,16 @@ def test_association_charts_survive_widget_serialisation():
         _widget_json(scatter_prev_delay(f))
 
 
+def test_coef_bars_largest_on_top_and_serialisable():
+    from charts import GAIN_SCALE, coef_bars
+    df = pd.DataFrame({"feature": [f"f{i}" for i in range(25)], "coef": [(-1) ** i * (25 - i) / 10 for i in range(25)],
+                       "reference": "ref", "factor": "x"})
+    fig = coef_bars(df, top=20)
+    assert len(fig.data[0].y) == 20 and fig.data[0].y[-1] == "f0"  # plotly draws the last bar on top
+    assert fig.data[0].marker.color[-1] == GAIN_SCALE[4] and fig.data[0].marker.color[-2] == GAIN_SCALE[0]
+    _widget_json(fig)
+
+
 # ---------- Cluster ----------
 def _clustered(n: int = 30):
     import numpy as np
